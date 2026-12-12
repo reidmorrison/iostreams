@@ -75,10 +75,12 @@ There are other ways to create a path or a stream:
 * `IOStreams.stream(io)` reads or writes an IO that you supply, such as a `StringIO` or a socket, with the same methods
   for reading and writing, but without the [operations on the store](#operations-on-the-store), since an IO is not
   stored anywhere. See [Streams of an IO](streams#streams-of-an-io). It raises `ArgumentError` for a String or a
-  `Pathname`, which name a file.
+  `Pathname`, which name a file, and for a Hash that `#to_h` returned, which describes a path, see
+  [Storing a path](#storing-a-path).
 * `IOStreams.stream(relation)` reads the rows of an Active Record query, such as to copy them to a path, see
   [Exporting queries](queries).
-* `IOStreams.new(name_or_io)` returns the path of a name, or the stream of an IO, for code that accepts either.
+* `IOStreams.new(name_or_io)` returns the path of a name, or of a Hash that `#to_h` returned, or the stream of an IO,
+  for code that accepts either.
 
 ### Paths are configuration
 
@@ -129,6 +131,10 @@ The Hash holds only what is set, under these keys:
 The bytes and the rows each have their own key, since each holds its own options: `"streams"` holds those of `gz`
 or `pgp`, and `"rows"` those of a format such as `parquet`. `IOStreams.path(hash)` sets each one again as it is first
 set, so each is checked again. Store the Hash as it is, without depending on its keys, which can grow.
+
+Code that takes the name of a file or an IO takes the Hash too: `IOStreams.new(hash)` returns the path, so
+`#copy_from`, `#copy_to` and `#move_to` read and write it, such as `IOStreams.path("people.csv").copy_from(stored)`.
+`IOStreams.stream` raises `ArgumentError` for a Hash, since it is not an IO.
 
 A file whose name is not its format, with options for its streams and an encoding:
 

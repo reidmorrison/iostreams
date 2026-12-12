@@ -1922,6 +1922,9 @@ for each one.
   was the key `.`.
 - `#move_to` from S3 to a path that is not on S3 returns the target path, where it returned the number of bytes
   copied.
+- `IOStreams.new`, `#copy_from`, `#copy_to` and `#move_to` take a Hash as the path that it describes, see
+  [Storing a path](path#storing-a-path), and `IOStreams.stream` raises `ArgumentError` for a Hash, where they returned
+  a stream of the Hash, which raised `NoMethodError` once it was read or written.
 - Reading rows or records keeps a newline within a quoted CSV value in its row when CSV is the default format, such as
   for `data.txt`, a stream without a file name, or a spreadsheet, where the lines were split at the newline, which
   raised `CSV::MalformedCSVError`.

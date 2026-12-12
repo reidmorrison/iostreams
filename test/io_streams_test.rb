@@ -450,6 +450,15 @@ module IOStreams
           assert_includes error.message, "see IOStreams.path"
         end
 
+        it "rejects a Hash, such as one that Path#to_h returned, without showing it, since it can hold a secret" do
+          stored = IOStreams.path("sftp://example.org/people.csv", username: "jack", password: "OpenSesame").to_h(secrets: true)
+          error  = assert_raises(ArgumentError) { IOStreams.stream(stored) }
+
+          assert_equal "io_stream must be an IO, not a Hash, such as one that IOStreams::Path#to_h returned, which " \
+                       "describes a path: see IOStreams.path", error.message
+          assert_raises(ArgumentError) { IOStreams.stream({}) }
+        end
+
         it "rejects an Enumerator, such as the one that find_each returns, which is not an IO" do
           error = assert_raises(ArgumentError) { IOStreams.stream([1, 2].each) }
 
@@ -479,6 +488,55 @@ module IOStreams
             target.copy_from(source)
 
             assert_equal "name\nJack\n", target.read
+          end
+        end
+
+        it "returns the path of a Hash that Path#to_h returned, such as one that a job stored as JSON" do
+          path   = IOStreams.path("/data/export_2527").file_name("people.csv.gz").option(:gz, level: 1)
+          stored = JSON.parse(JSON.generate(path.to_h))
+          copy   = IOStreams.new(stored)
+
+          assert_instance_of IOStreams::Paths::File, copy
+          assert_equal path, copy
+          assert_equal "people.csv.gz", copy.file_name
+          assert_equal({gz: {level: 1}}, copy.pipeline)
+          assert_equal :csv, copy.format
+        end
+
+        it "returns the path of a Hash with Symbol keys, or of a subclass of Hash, such as a document of a database" do
+          document = Class.new(Hash).new.merge!("url" => "people.json", "rows" => {"format" => "json"})
+
+          assert_equal :json, IOStreams.new({url: "people.txt", rows: {format: :json}}).format
+          assert_instance_of IOStreams::Paths::File, IOStreams.new(document)
+          assert_equal "people.json", IOStreams.new(document).to_s
+        end
+
+        it "raises for a Hash that does not describe a path" do
+          assert_raises(ArgumentError) { IOStreams.new({}) }
+          assert_raises(ArgumentError) { IOStreams.new({"url" => 1}) }
+          assert_raises(ArgumentError) { IOStreams.new({"url" => "people.csv", "other" => 1}) }
+        end
+
+        it "is what a copy and a move take, so that a stored path is copied as the file that it describes" do
+          Dir.mktmpdir do |dir|
+            source = IOStreams.path(dir, "source.csv.gz").to_h
+            IOStreams.path(source).write("name\nJack\n")
+
+            target = IOStreams.path(dir, "target.csv")
+            target.copy_from(source)
+
+            assert_equal "name\nJack\n", target.read
+
+            copy = IOStreams.path(dir, "copy.gz").to_h
+            target.copy_to(copy)
+
+            assert_equal "name\nJack\n", Zlib.gunzip(IOStreams.path(copy).raw.read)
+
+            moved = IOStreams.path(dir, "moved.csv").to_h
+
+            assert_equal IOStreams.path(moved), target.move_to(moved)
+            assert_equal "name\nJack\n", IOStreams.path(moved).read
+            refute_predicate target, :exist?
           end
         end
 

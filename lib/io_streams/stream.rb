@@ -102,6 +102,11 @@ module IOStreams
                              "which cannot say how it reads its rows. Supply the relation, to read it as one query, or " \
                              "`relation.in_batches(...)`, to read it in batches, see IOStreams.stream")
       end
+      # Without the Hash itself, which can hold a secret, such as one that `IOStreams::Path#to_h(secrets: true)` returned.
+      if io_stream.is_a?(Hash)
+        raise(ArgumentError, "io_stream must be an IO, not a Hash, such as one that IOStreams::Path#to_h returned, which " \
+                             "describes a path: see IOStreams.path")
+      end
 
       @io_stream = io_stream
       clear_configuration
