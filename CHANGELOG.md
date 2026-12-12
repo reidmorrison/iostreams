@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [2.2.1] - Unreleased
+## [2.2.1] - 2026-12-12
 
 ### Security
 
