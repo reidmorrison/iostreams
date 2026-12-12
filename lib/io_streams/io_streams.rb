@@ -132,6 +132,13 @@ module IOStreams
     return Slice::TargetStream.new(io_stream) if io_stream.is_a?(Slice::Target)
     return Query::Stream.new(io_stream) if Query.query?(io_stream)
 
+    # After a store of slices, whose class can be a Hash. Without the Hash itself, which can hold a secret, such as one
+    # that `IOStreams::Path#to_h(secrets: true)` returned.
+    if io_stream.is_a?(Hash)
+      raise(ArgumentError, "io_stream must be an IO, not a Hash, such as one that IOStreams::Path#to_h returned, which " \
+                           "describes a path: see IOStreams.path")
+    end
+
     Stream.new(io_stream)
   end
 
@@ -142,7 +149,8 @@ module IOStreams
   # Raises ArgumentError for a Hash that does not describe a path, see `IOStreams::Path.from_h`.
   def self.new(file_name_or_io)
     return file_name_or_io.dup if file_name_or_io.is_a?(Stream)
-    return path(file_name_or_io) if file_name_or_io.is_a?(Hash)
+    # A store of slices, whose class can be a Hash, is the target of a stream, see `IOStreams.stream`.
+    return path(file_name_or_io) if file_name_or_io.is_a?(Hash) && !file_name_or_io.is_a?(Slice::Target)
 
     Utils.file_name?(file_name_or_io) ? path(file_name_or_io) : stream(file_name_or_io)
   end

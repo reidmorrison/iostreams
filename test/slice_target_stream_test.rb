@@ -50,6 +50,23 @@ class SliceTargetStreamTest < Minitest::Test
         assert_instance_of IOStreams::Slice::TargetStream, IOStreams.new(store)
       end
 
+      it "returns it for a store whose class is a Hash, rather than taking it as a stored path" do
+        hash_store = Class.new(Hash) do
+          include IOStreams::Slice::Target
+
+          def write_slice(slice)
+            self[size + 1] = slice.rows
+          end
+        end.new
+
+        assert_instance_of IOStreams::Slice::TargetStream, IOStreams.stream(hash_store)
+        assert_instance_of IOStreams::Slice::TargetStream, IOStreams.new(hash_store)
+
+        IOStreams.stream(StringIO.new("name\nJack\n")).file_name("people.csv").copy_to(hash_store, mode: :line)
+
+        assert_equal({1 => %w[Jack]}, hash_store)
+      end
+
       it "only takes a store that includes IOStreams::Slice::Target" do
         error = assert_raises(ArgumentError) { IOStreams::Slice::TargetStream.new([]) }
 

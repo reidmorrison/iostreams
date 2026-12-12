@@ -1660,7 +1660,7 @@ There are other ways to create a path or a stream:
 * `IOStreams.stream(io)` reads or writes an IO that you supply, such as a `StringIO` or a socket, with the same methods
   for reading and writing, but without the [operations on the store](#operations-on-the-store), since an IO is not
   stored anywhere. See [Streams of an IO](streams#streams-of-an-io). It raises `ArgumentError` for a String or a
-  `Pathname`, which name a file, and for a Hash that `#to_h` returned, which describes a path, see
+  `Pathname`, which name a file, and for a Hash, such as one that `#to_h` returned, which describes a path, see
   [Storing a path](#storing-a-path).
 * `IOStreams.stream(relation)` reads the rows of an Active Record query, such as to copy them to a path, see
   [Exporting queries](queries).
@@ -12844,9 +12844,10 @@ for each one.
   was the key `.`.
 - `#move_to` from S3 to a path that is not on S3 returns the target path, where it returned the number of bytes
   copied.
-- `IOStreams.new`, `#copy_from`, `#copy_to` and `#move_to` take a Hash as the path that it describes, see
-  [Storing a path](path#storing-a-path), and `IOStreams.stream` raises `ArgumentError` for a Hash, where they returned
-  a stream of the Hash, which raised `NoMethodError` once it was read or written.
+- `IOStreams.new`, `#copy_from`, `#copy_to` and `#move_to` take a Hash, also of a subclass of Hash other than a store
+  of slices, as the path that it describes, see [Storing a path](path#storing-a-path), and `IOStreams.stream` raises
+  `ArgumentError` for one, where they took it as an IO, so that a Hash raised `NoMethodError` once it was read or
+  written.
 - Reading rows or records keeps a newline within a quoted CSV value in its row when CSV is the default format, such as
   for `data.txt`, a stream without a file name, or a spreadsheet, where the lines were split at the newline, which
   raised `CSV::MalformedCSVError`.
