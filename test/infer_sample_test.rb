@@ -22,6 +22,7 @@ class InferSampleTest < Minitest::Test
 
         assert_equal(
           {
+            "$schema":   IOStreams::Schema::PROFILE,
             fieldsMatch: "subset",
             fields:      [
               {name: "id", type: "integer"},
@@ -165,7 +166,8 @@ class InferSampleTest < Minitest::Test
             path = IOStreams.path(dir, "orders.parquet")
             path.schema(fields: [{name: "id", type: "integer", constraints: {required: true}}]).writer(:hash) { |io| io << {"id" => 1} }
 
-            assert_equal({fieldsMatch: "subset", fields: [{name: "id", type: "integer", constraints: {required: true}}]},
+            assert_equal({"$schema": IOStreams::Schema::PROFILE, fieldsMatch: "subset",
+                          fields: [{name: "id", type: "integer", constraints: {required: true}}]},
                          IOStreams.path(dir, "orders.parquet").infer_schema(sample: 10).to_h)
           end
         end
@@ -177,7 +179,8 @@ class InferSampleTest < Minitest::Test
             schema = {type: :struct, fields: [{name: "id", type: :int64}, {name: "code", type: "fixed_len_byte_array(4)"}]}
             ::Parquet.write_rows([[1, "abcd".b], [2, "wxyz".b]].each, schema: schema, write_to: file)
 
-            assert_equal({fieldsMatch: "subset", fields: [{name: "id", type: "integer"}, {name: "code", type: "string"}]},
+            assert_equal({"$schema": IOStreams::Schema::PROFILE, fieldsMatch: "subset",
+                          fields: [{name: "id", type: "integer"}, {name: "code", type: "string"}]},
                          IOStreams.path(file).infer_schema(sample: 10).to_h)
           end
         end
@@ -196,7 +199,8 @@ class InferSampleTest < Minitest::Test
             writer.write(File.binread(file))
             writer.close
 
-            expected = {fieldsMatch: "subset", fields: [{name: "id", type: "integer"}, {name: "blob", type: "string", format: "binary"}]}
+            expected = {"$schema": IOStreams::Schema::PROFILE, fieldsMatch: "subset",
+                        fields: [{name: "id", type: "integer"}, {name: "blob", type: "string", format: "binary"}]}
 
             assert_equal expected, IOStreams.stream(reader).file_name("blobs.parquet").infer_schema(sample: 10).to_h
             stream = IOStreams.stream(StringIO.new(File.binread(file))).file_name("blobs.parquet")

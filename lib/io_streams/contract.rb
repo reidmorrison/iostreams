@@ -49,13 +49,16 @@ module IOStreams
     # The properties that name fields, which `.to_dsl` writes after them, since the contract checks that the fields
     # that they name are declared.
     KEY_PROPERTIES = %i[primaryKey uniqueKeys].freeze
+    # The properties of a schema document that the class that `.to_dsl` writes leaves out: `$schema`, the version of
+    # Frictionless of the document, since a class is Ruby, not a document of a version.
+    DOCUMENT_PROPERTIES = %i[$schema].freeze
     # A name of a constant in Ruby, such as `Billing::Order` or `Prix€`, which the class that `.to_dsl` writes must
     # have: each part starts with an uppercase letter, followed by letters, digits, `_` or other characters that are not
     # ASCII, but never a space, such as U+2028, a control or a format character, which could make one line look like
     # two, or reorder the text that a reviewer sees.
     CLASS_NAME = /\A(?:::)?[[:upper:]](?:[[:word:]]|[^\p{ASCII}\p{Space}\p{Cntrl}\p{Cf}])*
                   (?:::[[:upper:]](?:[[:word:]]|[^\p{ASCII}\p{Space}\p{Cntrl}\p{Cf}])*)*\z/x
-    private_constant :DSL_PROPERTIES, :ACCESSOR, :KEY_PROPERTIES, :CLASS_NAME
+    private_constant :DSL_PROPERTIES, :ACCESSOR, :KEY_PROPERTIES, :DOCUMENT_PROPERTIES, :CLASS_NAME
 
     # Decides what a contract is for every method of IOStreams that takes one, such as `IOStreams::Stream#as` and
     # `IOStreams::Schema#contract_errors`, apart from the class methods of a contract, which every contract inherits,
@@ -247,7 +250,8 @@ module IOStreams
       # The name of each field in Ruby is its name in its schema when that is a Ruby name, otherwise the name once
       # cleansed, as a header row is, with `name:` the name in its schema, see .accessor_of. The properties that only
       # describe the contract to people, or are those of another tool, are comments, those of a field on the line before
-      # it. Every name and value of the schema is written as a literal of Ruby, such as `"my key":`, so that a schema
+      # it, except `$schema`, which names the version of a schema document, and which a class, being Ruby, leaves out.
+      # Every name and value of the schema is written as a literal of Ruby, such as `"my key":`, so that a schema
       # document from anyone, which can have properties of any name, never writes Ruby that does more than declare it.
       #
       # Parameters:
@@ -266,7 +270,9 @@ module IOStreams
 
         lines = ["class #{class_name} < IOStreams::Contract"]
         keys  = to_h.slice(*KEY_PROPERTIES)
-        to_h.except(:fields, *KEY_PROPERTIES).each { |property, value| lines << "  #{dsl_property(property, value)}" }
+        to_h.except(:fields, *KEY_PROPERTIES, *DOCUMENT_PROPERTIES).each do |property, value|
+          lines << "  #{dsl_property(property, value)}"
+        end
         lines << "" if lines.size > 1 && !fields.empty?
         lines.concat(dsl_fields)
         lines << "" unless keys.empty? || fields.empty?

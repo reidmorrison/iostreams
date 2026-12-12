@@ -256,10 +256,11 @@ returns only a schema that was set, or nil, as for a path:
 
 ~~~ruby
 IOStreams.stream(Order.select(:id, :amount, :status, :created_at)).infer_schema.to_h
-# {fields: [{name: "id", type: "integer", constraints: {required: true}},
-#           {name: "amount", type: "number", decimals: 2, constraints: {required: true}},
-#           {name: "status", type: "string"},
-#           {name: "created_at", type: "datetime", constraints: {required: true}}]}
+# {"$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+#  fields:    [{name: "id", type: "integer", constraints: {required: true}},
+#              {name: "amount", type: "number", decimals: 2, constraints: {required: true}},
+#              {name: "status", type: "string"},
+#              {name: "created_at", type: "datetime", constraints: {required: true}}]}
 ~~~
 
 A copy gives this schema to a target that has none, so that a Parquet file has a column of the type of each column of

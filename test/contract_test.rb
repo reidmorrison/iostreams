@@ -327,7 +327,7 @@ class ContractTest < Minitest::Test
         injected = %w[schema field name value].map { |place| "IOSTREAMS_DSL_INJECTED_#{place.upcase}" }
         hostile  = lambda do |constant|
           ["x\nObject.const_set(:#{constant}, 1)\n# y", %(a"; Object.const_set(:#{constant}, 1) #),
-           "\#{Object.const_set(:#{constant}, 1)}", "back\\slash\\", "semi; colon", "$schema"]
+           "\#{Object.const_set(:#{constant}, 1)}", "back\\slash\\", "semi; colon", "$id"]
         end
         let(:descriptor) do
           {
@@ -366,7 +366,7 @@ class ContractTest < Minitest::Test
           assert_equal hostile.call(injected[0]).size + 1 + contract.fields.size, comments.size
           comments.each { |line| assert_match(/\A  # /, line) }
           assert_includes dsl, %(  # "x\\nObject.const_set(:IOSTREAMS_DSL_INJECTED_SCHEMA, 1)\\n# y": )
-          assert_includes dsl, %(  # "$schema": "$schema"\n)
+          assert_includes dsl, %(  # "$id": "$id"\n)
         end
       end
 
@@ -449,6 +449,27 @@ class ContractTest < Minitest::Test
         assert_raises(ArgumentError) { IOStreams::Contract.schema }
         assert_raises(ArgumentError) { IOStreams::Contract.field(:id, :integer) }
         assert_raises(ArgumentError) { IOStreams::Contract.fields_match("subset") }
+      end
+    end
+
+    describe "the $schema of a draft" do
+      let(:draft) do
+        IOStreams::Schema.new("$schema" => IOStreams::Schema::PROFILE, fieldsMatch: "subset", fields: [{name: "id", type: "integer"}])
+      end
+
+      it "is kept by the contract of the draft, to save it as JSON" do
+        assert_equal IOStreams::Schema::PROFILE, draft.to_contract.to_h[:$schema]
+      end
+
+      it "is left out of the class that to_dsl writes, since a class is Ruby, not a document of a version" do
+        assert_equal <<~RUBY, draft.to_dsl("Order")
+          class Order < IOStreams::Contract
+            fields_match "subset"
+
+            field :id, :integer
+          end
+        RUBY
+        assert_equal draft.to_dsl("Order"), draft.to_contract.to_dsl("Order")
       end
     end
 

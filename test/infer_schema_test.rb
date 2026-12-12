@@ -22,6 +22,23 @@ class InferSchemaTest < Minitest::Test
         assert_equal({fields: [{name: "id", type: "integer"}]}, stream.infer_schema.to_h)
       end
 
+      it "names Frictionless Table Schema v2 in the $schema of the schema that the source declares, first" do
+        schema = text("id,name\n1,Jack\n", "orders.csv").infer_schema
+
+        assert_equal({"$schema": IOStreams::Schema::PROFILE, fields: [{name: "id", type: "string"}, {name: "name", type: "string"}]},
+                     schema.to_h)
+        assert_equal :$schema, schema.to_h.keys.first
+        assert_equal "https://datapackage.org/profiles/2.0/tableschema.json", IOStreams::Schema::PROFILE
+        assert_equal schema, IOStreams::Schema.new(JSON.parse(JSON.generate(schema.to_h)))
+      end
+
+      it "names Frictionless Table Schema v2 in the $schema of a draft, before its fieldsMatch" do
+        schema = text("id,amount\n1,12.50\n", "orders.csv").infer_schema(sample: 10)
+
+        assert_equal %i[$schema fieldsMatch fields], schema.to_h.keys
+        assert_equal IOStreams::Schema::PROFILE, schema.to_h[:$schema]
+      end
+
       it "reads the schema that was set from its file" do
         Dir.mktmpdir do |dir|
           IOStreams.path(dir, "orders.json").write(%({"fields":[{"name":"id","type":"integer"}]}))
