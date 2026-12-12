@@ -618,7 +618,8 @@ class QueryStreamTest < Minitest::Test
 
         it "describes the columns of the query as the fields of a schema" do
           expected = {
-            fields: [
+            "$schema": IOStreams::Schema::PROFILE,
+            fields:    [
               {name: "id", type: "integer", constraints: {required: true}},
               {name: "customer_id", type: "integer"},
               {name: "name", type: "string"},

@@ -806,6 +806,10 @@ module IOStreams
     # `IOStreams.stream`, it reads only the start, and then returns the IO to where it was, when the IO can seek, so that
     # its rows are still read, while an IO that cannot, such as a pipe, has then been read past what this read.
     #
+    # A schema that it returns, other than the schema set with #schema, names the version of Frictionless whose
+    # properties it uses, in its `$schema`, so that another tool reads the schema saved from it as v2, see
+    # `IOStreams::Schema#drafted`.
+    #
     # Raises ArgumentError for a format that declares neither the names nor the positions of its columns, such as fixed
     # width, which needs a schema that gives the position of each field, or `:text`, whose one column has no name.
     #
@@ -831,13 +835,17 @@ module IOStreams
     #
     # Example:
     #   IOStreams.path("orders.csv").infer_schema.to_h
-    #   # => {fields: [{name: "id", type: "string"}, {name: "amount", type: "string"}, {name: "ordered_at", type: "string"}]}
+    #   # => {"$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+    #   #     fields:    [{name: "id", type: "string"}, {name: "amount", type: "string"},
+    #   #                 {name: "ordered_at", type: "string"}]}
     #
     #   IOStreams.path("samples/orders.csv").infer_schema(sample: 1_000).to_h
-    #   # => {fieldsMatch: "subset", fields: [{name: "id", type: "integer"}, {name: "amount", type: "number", decimals: 2},
-    #   #                                     {name: "ordered_at", type: "datetime"}]}
+    #   # => {"$schema":    "https://datapackage.org/profiles/2.0/tableschema.json",
+    #   #     fieldsMatch: "subset",
+    #   #     fields:      [{name: "id", type: "integer"}, {name: "amount", type: "number", decimals: 2},
+    #   #                   {name: "ordered_at", type: "datetime"}]}
     def infer_schema(sample: nil)
-      return tabular_settings.file_schema || declared_schema if sample.nil?
+      return tabular_settings.file_schema || declared_schema.drafted if sample.nil?
 
       IOStreams::Schema::Inference.check_sample(sample)
       if tabular_settings.schema
@@ -845,7 +853,7 @@ module IOStreams
                              "schema, which already gives them: call #infer_schema without it")
       end
 
-      draft_schema(sample)
+      draft_schema(sample).drafted
     end
 
     # Freezes this stream, so that the methods that set its streams, options, file name, format and schema raise

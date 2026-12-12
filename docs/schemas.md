@@ -101,15 +101,20 @@ source, such as the header row of a CSV file, the end of a Parquet file, or a qu
 
 ~~~ruby
 IOStreams.path("orders.csv").infer_schema.to_h
-# {fields: [{name: "id", type: "string"},
-#           {name: "amount", type: "string"},
-#           {name: "ordered_at", type: "string"}]}
+# {"$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+#  fields:    [{name: "id", type: "string"},
+#              {name: "amount", type: "string"},
+#              {name: "ordered_at", type: "string"}]}
 
 IOStreams.path("orders.parquet").infer_schema.to_h
-# {fields: [{name: "id", type: "integer", constraints: {required: true}},
-#           {name: "amount", type: "number", decimals: 2},
-#           {name: "ordered_at", type: "datetime"}]}
+# {"$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+#  fields:    [{name: "id", type: "integer", constraints: {required: true}},
+#              {name: "amount", type: "number", decimals: 2},
+#              {name: "ordered_at", type: "datetime"}]}
 ~~~
+
+The schema starts with `$schema`, which names the version of Frictionless whose properties it uses, Table Schema v2,
+since another tool reads a schema without it as v1. A schema set with `#schema` is returned as it was set.
 
 | Source | Its schema without one set |
 |--------|----------------------------|
@@ -1038,7 +1043,8 @@ Symbols as names and keys, which JSON does not hold.
 
 A schema of Frictionless v1 reads the same, including its forms that v2 replaced, such as a `primaryKey` that is the
 name of one field, and `missingValues` as text, and `$schema`, which names the version, is kept, though not checked,
-and does not change how the schema reads.
+and does not change how the schema reads. A schema that `#infer_schema` drafts names v2 in its `$schema`, see
+[The schema of a source](#the-schema-of-a-source).
 
 A property that IOStreams does not know is kept, and has no effect, as Frictionless allows the properties of other
 tools, so `#to_h` returns it, and the schema reads back from JSON the same. A property close to one that it knows, such

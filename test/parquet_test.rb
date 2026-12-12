@@ -123,7 +123,7 @@ class ParquetTest < Minitest::Test
       read   = []
       IOStreams.stream(stored).each(:hash) { |record| read << record }
 
-      assert_equal IOStreams.path(dir, "people.parquet").infer_schema, slices.first.schema
+      assert_equal IOStreams.path(dir, "people.parquet").infer_schema.to_h.except(:$schema), slices.first.schema.to_h
       assert_equal expected, read
     end
 
@@ -1113,7 +1113,7 @@ class ParquetTest < Minitest::Test
         end
 
         assert_equal [nil], requested
-        assert_equal path.infer_schema, slices.first.schema
+        assert_equal path.infer_schema.to_h.except(:$schema), slices.first.schema.to_h
         assert_equal(expected, slices.flat_map { |slice| read(IOStreams.stream(slice)) })
         assert_equal([{"id" => 1, "born" => Date.new(2000, 2, 29)}, {"id" => 2, "born" => nil}],
                      slices.flat_map { |slice| read(IOStreams.stream(slice).as(contract)) })

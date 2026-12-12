@@ -39,9 +39,10 @@ module IOStreams
       # a query of no rows describes the first time, such as:
       #
       #   IOStreams.stream(Order.select(:id, :amount, :created_at)).infer_schema.to_h
-      #   # => {fields: [{name: "id", type: "integer"},
-      #   #             {name: "amount", type: "number", decimals: 2},
-      #   #             {name: "created_at", type: "datetime"}]}
+      #   # => {"$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+      #   #     fields:    [{name: "id", type: "integer"},
+      #   #                 {name: "amount", type: "number", decimals: 2},
+      #   #                 {name: "created_at", type: "datetime"}]}
       #
       # A column of the table of the model that is `NOT NULL` is required too, `constraints: {required: true}`, on a
       # database whose source says that such a column always has a value once cast, see `IOStreams::Query#columns`.

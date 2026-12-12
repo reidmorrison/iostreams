@@ -143,6 +143,10 @@ module IOStreams
     # The properties of a schema that only describe it to people.
     DESCRIPTIVE_PROPERTIES = %w[$schema title description].freeze
 
+    # The `$schema` of a schema that IOStreams drafts, see #drafted: the profile of Frictionless Table Schema v2, whose
+    # properties a draft uses, such as `fieldsMatch`, since Frictionless reads a schema without `$schema` as v1.
+    PROFILE = "https://datapackage.org/profiles/2.0/tableschema.json"
+
     # The properties of a Frictionless Table Schema that IOStreams does not support yet.
     UNSUPPORTED_PROPERTIES = %w[foreignKeys].freeze
 
@@ -278,8 +282,9 @@ module IOStreams
     # A new Hash each time, which the caller can change, such as to save it as JSON, or to set a changed copy:
     #
     #   IOStreams.path("orders.parquet").infer_schema.to_h
-    #   # => {fields: [{name: "id", type: "integer", constraints: {required: true}},
-    #   #              {name: "amount", type: "number", decimals: 2}]}
+    #   # => {"$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+    #   #     fields:    [{name: "id", type: "integer", constraints: {required: true}},
+    #   #                 {name: "amount", type: "number", decimals: 2}]}
     def to_h
       Utils.deep_copy(@properties).merge(fields: fields.map(&:to_h))
     end
@@ -387,6 +392,16 @@ module IOStreams
       descriptor = to_h.except(*LAYOUT_PROPERTIES.map(&:to_sym))
       descriptor[:fields] = fields.reject(&:skip?).map(&:to_contract_h)
       IOStreams::Contract.new(descriptor)
+    end
+
+    # Returns [IOStreams::Schema] the schema as IOStreams drafts it for a person to save, see
+    # `IOStreams::Stream#infer_schema`: the same properties and fields, after a `$schema` of PROFILE, which names the
+    # version of Frictionless whose properties it uses, so that another tool reads it as v2 rather than v1. This schema
+    # itself when it already names a version.
+    def drafted
+      return self if @properties.key?(:$schema)
+
+      self.class.new({"$schema": PROFILE, **to_h})
     end
 
     # Returns [IOStreams::Schema] a schema of the same properties and fields, without what says how a file writes the

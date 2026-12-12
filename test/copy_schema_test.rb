@@ -125,7 +125,7 @@ class CopySchemaTest < Minitest::Test
             IOStreams.path(dir, "orders.parquet").as(Order).writer(:hash) { |io| io << record }
             IOStreams.path(dir, "archive.parquet").copy_from(IOStreams.path(dir, "orders.parquet"), mode: :hash)
 
-            assert_equal Order.schema, IOStreams.path(dir, "archive.parquet").infer_schema
+            assert_equal Order.schema.to_h, IOStreams.path(dir, "archive.parquet").infer_schema.to_h.except(:$schema)
             records = []
             IOStreams.path(dir, "archive.parquet").each(:hash) { |each_record| records << each_record }
 
@@ -138,7 +138,7 @@ class CopySchemaTest < Minitest::Test
             IOStreams.path(dir, "orders.parquet").copy_from(IOStreams.stream(StringIO.new(csv)).format(:csv).as(Order),
                                                             mode: :hash)
 
-            assert_equal Order.schema, IOStreams.path(dir, "orders.parquet").infer_schema
+            assert_equal Order.schema.to_h, IOStreams.path(dir, "orders.parquet").infer_schema.to_h.except(:$schema)
           end
         end
 

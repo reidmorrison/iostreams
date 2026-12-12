@@ -47,6 +47,24 @@ class SchemaTest < Minitest::Test
         assert_equal ["id"], schema.fields.map(&:name)
       end
 
+      describe "#drafted" do
+        it "names Frictionless Table Schema v2 first, keeping every property and field" do
+          schema  = IOStreams::Schema.new(fieldsMatch: "subset", title: "Orders", fields: [{name: "id", type: "integer"}])
+          drafted = schema.drafted
+
+          assert_equal({"$schema": IOStreams::Schema::PROFILE, fieldsMatch: "subset", title: "Orders",
+                        fields: [{name: "id", type: "integer"}]}, drafted.to_h)
+          assert_equal %i[$schema fieldsMatch title fields], drafted.to_h.keys
+          refute_equal schema, drafted
+        end
+
+        it "returns the schema itself when it already names a version" do
+          schema = IOStreams::Schema.new("$schema" => "https://datapackage.org/profiles/1.0/tableschema.json", fields: [])
+
+          assert_same schema, schema.drafted
+        end
+      end
+
       it "keeps a property that it does not know, as Frictionless allows, which has no effect" do
         schema = IOStreams::Schema.new(fields: [{name: "id", unit: "kg"}], profile: "tabular", "mytool:owner": "ops")
 

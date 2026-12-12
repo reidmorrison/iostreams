@@ -366,7 +366,9 @@ header row is, with `name:` its name in the schema, such as `field :ordered_at, 
 contract writes its own class the same way with `Order.to_dsl`.
 
 A property that the class cannot declare, such as the `title` of the schema, or a property of another tool, is written
-as a comment of one line, a field's on the line before its `field`, such as `# weight: {unit: "kg"}`. Every name and
+as a comment of one line, a field's on the line before its `field`, such as `# weight: {unit: "kg"}`. The `$schema` of
+a draft, which names the version of a schema document, is left out, since the class is Ruby, while the Hash of its
+contract keeps it, to save as JSON. Every name and
 value is written as a Ruby literal, so a schema document from anyone writes a class that only declares its contract.
 The class name must be a Ruby constant, such as `"Order"` or `"Billing::Order"`, otherwise `ArgumentError` is raised.
 
