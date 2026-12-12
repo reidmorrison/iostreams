@@ -3970,6 +3970,14 @@ has been checked against the files of the application, since it reads some of th
   v2.2.0 read as `Infinity`, and for an `integer` of more than 6145 digits, which v2.2.0 read. `decimals` of more than
   6176 raises `ArgumentError` when the schema is read, and `IOStreams::Errors::InvalidLayout` for a `:float` column
   of a layout. A field with `floatNumber: true` still reads a larger number as `Infinity`. v3.0 has the same change.
+- From v2.2.1, S3 `#each_child` yields only the keys within the path, as a directory: `s3://bucket/reports` no
+  longer yields `reports_2024.csv` or `reports_2024/a.csv`, whose keys only start with the same characters. An object
+  is no longer its own child, and a key that holds a `#` or `?` lists its own children, where it listed those of the
+  key before the `#` or `?`. v3.0 has the same change.
+- From v2.2.1, S3 and SFTP `#each_child` skip a listed name that could leave a directory that it is joined onto, and
+  log a warning for it: on S3, a key whose name within the path has a `.` or `..` name or a NUL, or starts with `/`,
+  such as `exports/../outside.csv` or `exports//outside.csv`, and on SFTP, an entry whose name within the path has an
+  empty, `.` or `..` name or a NUL. v3.0 has the same change.
 
 ## Upgrading to v2.1
 
