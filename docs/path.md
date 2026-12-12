@@ -75,7 +75,7 @@ There are other ways to create a path or a stream:
 * `IOStreams.stream(io)` reads or writes an IO that you supply, such as a `StringIO` or a socket, with the same methods
   for reading and writing, but without the [operations on the store](#operations-on-the-store), since an IO is not
   stored anywhere. See [Streams of an IO](streams#streams-of-an-io). It raises `ArgumentError` for a String or a
-  `Pathname`, which name a file, and for a Hash that `#to_h` returned, which describes a path, see
+  `Pathname`, which name a file, and for a Hash, such as one that `#to_h` returned, which describes a path, see
   [Storing a path](#storing-a-path).
 * `IOStreams.stream(relation)` reads the rows of an Active Record query, such as to copy them to a path, see
   [Exporting queries](queries).
