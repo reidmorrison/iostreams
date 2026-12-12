@@ -2133,8 +2133,8 @@ working after an upgrade, apart from the changes that v3.0 makes to every file:
   `ArgumentError`.
 * From v2.2.1, reading or writing an SFTP path with a password that holds a line feed, a carriage return or a NUL
   raises `ArgumentError` before the block is called, since `sshpass` gives the `sftp` program the password from its
-  environment, and cannot type such a password at the prompt. Its message does not include the password. Listing,
-  checking and deleting files, which use `net-sftp`, still take any password.
+  environment, and cannot type such a password at the prompt. Its message does not include the password. Listing
+  files with `#each_child`, which uses `net-sftp`, still takes any password.
 * From v2.2.1, a `number` or `integer` field raises `IOStreams::Errors::InvalidValue` for a number outside the range
   of IEEE 754 decimal128, `1e6145` or more in magnitude, or below `1e-6176` unless it is `0`, such as `1e999999999`,
   whose plain digits, which IOStreams writes, would take a billion characters, or `1e99999999999999999999`, which
@@ -2142,6 +2142,14 @@ working after an upgrade, apart from the changes that v3.0 makes to every file:
   6176 raises `ArgumentError` when the schema is read. A field with `floatNumber: true` still reads a larger number as
   `Infinity`. v3.0 has the same change, see
   [A number outside the range of decimal128 raises](#a-number-outside-the-range-of-decimal128-raises).
+* From v2.2.1, S3 `#each_child` yields only the keys within the path, as a directory: `s3://bucket/reports` no
+  longer yields `reports_2024.csv` or `reports_2024/a.csv`, whose keys only start with the same characters. An object
+  is no longer its own child, and a key that holds a `#` or `?` lists its own children, where it listed those of the
+  key before the `#` or `?`. v3.0 has the same change.
+* From v2.2.1, S3 and SFTP `#each_child` skip a listed name that could leave a directory that it is joined onto, and
+  log a warning for it: on S3, a key whose name within the path has a `.` or `..` name or a NUL, or starts with `/`,
+  such as `exports/../outside.csv` or `exports//outside.csv`, and on SFTP, an entry whose name within the path has an
+  empty, `.` or `..` name or a NUL. v3.0 has the same change.
 
 ## Upgrading to v2.1
 
