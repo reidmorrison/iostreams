@@ -123,8 +123,9 @@ module IOStreams
   #   IOStreams.stream(Order.where(paid: true)).each(:hash) { |order| p order }
   #   IOStreams.path("orders.parquet").copy_from(Order.where(paid: true).order(:created_at), mode: :hash)
   #
-  # Raises ArgumentError for a String or a Pathname, which name a file: see `IOStreams.path`, and for an Enumerator,
-  # such as the one that `find_each` returns, which is not an IO.
+  # Raises ArgumentError for a String or a Pathname, which name a file, and for a Hash, such as one that
+  # `IOStreams::Path#to_h` returned, which describes a path: see `IOStreams.path`, and for an Enumerator, such as the
+  # one that `find_each` returns, which is not an IO.
   def self.stream(io_stream)
     return io_stream.dup if io_stream.is_a?(Stream)
     return Slice::Stream.new(io_stream) if io_stream.is_a?(Slice)
@@ -134,10 +135,14 @@ module IOStreams
     Stream.new(io_stream)
   end
 
-  # Returns [IOStreams::Stream] the path of a file name, such as a String or a Pathname, see `IOStreams.path`, or the
-  # stream of an IO, see `IOStreams.stream`.
+  # Returns [IOStreams::Stream] the path of a file name, such as a String or a Pathname, or of a Hash that
+  # `IOStreams::Path#to_h` returned, such as one that a job stored, see `IOStreams.path`, or the stream of an IO, see
+  # `IOStreams.stream`. `#copy_from`, `#copy_to` and `#move_to` take each of them, since they call it.
+  #
+  # Raises ArgumentError for a Hash that does not describe a path, see `IOStreams::Path.from_h`.
   def self.new(file_name_or_io)
     return file_name_or_io.dup if file_name_or_io.is_a?(Stream)
+    return path(file_name_or_io) if file_name_or_io.is_a?(Hash)
 
     Utils.file_name?(file_name_or_io) ? path(file_name_or_io) : stream(file_name_or_io)
   end
