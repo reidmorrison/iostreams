@@ -74,42 +74,15 @@ class SymmetricEncryptionWriterTest < Minitest::Test
       end
     end
 
-    # The data is compressed by the gzip stream, see test/gzip_writer_test.rb, which the block writes to.
+    # The data is compressed by the gzip stream, see test/gzip_writer_test.rb, unless `compress: false`.
     describe "the stream supplied to a writer block" do
       before do
         skip("symmetric-encryption 5 writes .enc itself") if ::SymmetricEncryption.const_defined?(:IOStreams, false)
       end
 
-      %i[close finish].each do |method|
-        it "ends the compressed data, and returns nil, with ##{method}, keeping the file of a path complete" do
-          Dir.mktmpdir do |dir|
-            file_name = File.join(dir, "people.csv.enc")
-            IOStreams.path(file_name).writer do |io|
-              io.write("id,name\n")
-
-              assert_nil io.public_send(method)
-              assert_predicate io, :closed?
-            end
-
-            assert_equal "id,name\n", IOStreams.path(file_name).read
-          end
-        end
-
-        it "leaves the output stream open, which the writer then ends, with ##{method}" do
-          output = StringIO.new(+"".b)
-          IOStreams.stream(output).stream(:enc).writer do |io|
-            io.write("a")
-            io.public_send(method)
-          end
-
-          refute_predicate output, :closed?
-          assert_equal "a", ::SymmetricEncryption::Reader.open(StringIO.new(output.string), &:read)
-        end
-      end
-
-      # Such as the stream of an S3 upload.
-      it "closes within an output stream without #close" do
-        output = Class.new do
+      # An output stream without #close, such as the stream of an S3 upload.
+      let :output_without_close do
+        Class.new do
           attr_reader :string
 
           def initialize
@@ -121,26 +94,173 @@ class SymmetricEncryptionWriterTest < Minitest::Test
             data.bytesize
           end
         end.new
-        IOStreams.stream(output).stream(:enc).writer do |io|
-          io.write("a")
-          io.close
-        end
-
-        assert_equal "a", ::SymmetricEncryption::Reader.open(StringIO.new(output.string), &:read)
       end
 
-      it "is not converted to an IO, since it is not one" do
+      def decrypt(encrypted)
+        ::SymmetricEncryption::Reader.open(StringIO.new(encrypted), &:read)
+      end
+
+      {"compressed" => {}, "without compression" => {compress: false}}.each_pair do |label, options|
+        describe label do
+          it "ends the data at once with #close, which returns nil, keeping the file of a path complete" do
+            Dir.mktmpdir do |dir|
+              file_name = File.join(dir, "people.csv.enc")
+              IOStreams.path(file_name).option(:enc, **options).writer do |io|
+                io.write("id,name\n")
+
+                assert_nil io.close
+                assert_predicate io, :closed?
+                # Flushed to the file, as `IO#close` flushes what it holds.
+                assert_equal "id,name\n", decrypt(File.binread(file_name))
+                assert_nil io.close
+              end
+
+              assert_equal "id,name\n", IOStreams.path(file_name).read
+            end
+          end
+
+          it "leaves the output stream open with #close" do
+            output = StringIO.new(+"".b)
+            IOStreams.stream(output).stream(:enc, **options).writer do |io|
+              io.write("a")
+              io.close
+            end
+
+            refute_predicate output, :closed?
+            assert_equal "a", decrypt(output.string)
+          end
+
+          it "raises for a write once closed, as an IO does, rather than write past the end of the data" do
+            output = StringIO.new(+"".b)
+            IOStreams.stream(output).stream(:enc, **options).writer do |io|
+              io.write("a")
+              io.close
+
+              assert_raises(*(options.empty? ? [Zlib::GzipFile::Error, IOError] : [IOError])) { io.write("b") }
+            end
+
+            assert_equal "a", decrypt(output.string)
+          end
+
+          # Through the stream kept after the block, once the writer ended the data.
+          it "raises for a write once the block has returned, rather than write past the end of the data" do
+            output = StringIO.new(+"".b)
+            kept   = IOStreams.stream(output).stream(:enc, **options).writer do |io|
+              io.write("a")
+              io
+            end
+            written = output.string.dup
+
+            assert_raises(*(options.empty? ? [Zlib::GzipFile::Error, IOError] : [IOError])) { kept.write("b" * 100) }
+            assert_equal written, output.string
+            assert_equal "a", decrypt(output.string)
+          end
+
+          it "does nothing for #close once the data has ended, also once the caller has closed its output stream" do
+            Dir.mktmpdir do |dir|
+              file_name = File.join(dir, "people.csv.enc")
+              File.open(file_name, "wb") do |output|
+                IOStreams.stream(output).stream(:enc, **options).writer do |io|
+                  io.write("a")
+
+                  assert_nil io.close
+                  output.close
+
+                  assert_nil io.close
+                end
+              end
+
+              assert_equal "a", decrypt(File.binread(file_name))
+            end
+          end
+
+          # Through the stream kept after the block, once the writer ended the data and closed the file of the path.
+          it "does nothing for #close once the block has returned" do
+            Dir.mktmpdir do |dir|
+              file_name = File.join(dir, "people.csv.enc")
+              kept      = IOStreams.path(file_name).option(:enc, **options).writer do |io|
+                io.write("a")
+                io
+              end
+
+              assert_nil kept.close
+              assert_equal "a", IOStreams.path(file_name).read
+            end
+          end
+
+          it "closes within an output stream without #close" do
+            IOStreams.stream(output_without_close).stream(:enc, **options).writer do |io|
+              io.write("a")
+              io.close
+            end
+
+            assert_equal "a", decrypt(output_without_close.string)
+          end
+
+          # `SymmetricEncryption::Writer#close(close_child_stream = true)` closes the output stream too, unless false.
+          [true, false, nil].each do |close_child_stream|
+            it "takes #{close_child_stream.inspect} for the argument of the gem's #close, leaving the output stream open" do
+              output = StringIO.new(+"".b)
+              IOStreams.stream(output).stream(:enc, **options).writer do |io|
+                io.write("a")
+
+                assert_nil io.close(close_child_stream)
+                assert_predicate io, :closed?
+              end
+
+              refute_predicate output, :closed?
+              assert_equal "a", decrypt(output.string)
+            end
+          end
+
+          it "raises for any other argument of #close" do
+            output = StringIO.new(+"".b)
+            IOStreams.stream(output).stream(:enc, **options).writer do |io|
+              io.write("a")
+              error = assert_raises(ArgumentError) { io.close(1) }
+              assert_equal "Invalid argument for #close of the stream of the .enc writer: 1, supply true or false, or none",
+                           error.message
+              refute_predicate io, :closed?
+            end
+
+            assert_equal "a", decrypt(output.string)
+          end
+
+          it "returns itself from #flush, as IO#flush returns the IO" do
+            output = StringIO.new(+"".b)
+            IOStreams.stream(output).stream(:enc, **options).writer do |io|
+              io.write("a")
+
+              assert_same io, io.flush
+              io.flush.puts("b")
+            end
+
+            assert_equal "ab\n", decrypt(output.string)
+          end
+        end
+      end
+
+      # As the gzip stream's, see test/gzip_writer_test.rb, ending only the compression, as IOStreams 3.0 did.
+      it "returns the stream below the compression from #finish and the deprecated #to_io, when compressed" do
         Dir.mktmpdir do |dir|
           file_name = File.join(dir, "people.csv.enc")
           IOStreams.path(file_name).writer do |io|
             io.write("id,name\n")
 
-            refute_respond_to io, :to_io
-            assert_raises(NoMethodError) { io.to_io }
-            io.write("1,Jack\n")
+            output = assert_deprecated(/symmetric_encryption_writer_test.rb:\d+: warning: IOStreams: #to_io of a stream that compresses with gzip is deprecated/) { io.to_io }
+            assert_instance_of IOStreams::Gzip::Writer::Output, output
+            assert_same output, io.finish
+            assert_predicate io, :closed?
           end
 
-          assert_equal "id,name\n1,Jack\n", IOStreams.path(file_name).read
+          assert_equal "id,name\n", IOStreams.path(file_name).read
+        end
+      end
+
+      it "answers no #finish or #to_io without compression, as the gem's writer does not" do
+        IOStreams.stream(StringIO.new(+"".b)).stream(:enc, compress: false).writer do |io|
+          refute_respond_to io, :finish
+          refute_respond_to io, :to_io
         end
       end
     end
