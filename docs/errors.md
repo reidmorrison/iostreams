@@ -506,7 +506,9 @@ also rescue an attempt to access a path that the application does not allow, suc
   not unwrap with it. A changed wrapped data key cannot be told apart from other key material, so a file whose
   wrapped data keys of the registered keyrings, or whose encryption context, was changed also raises `MissingKey`,
   while a change anywhere else in the file raises `Corrupt`, as does a changed encryption context that no longer holds
-  a pair that the `context` option requires.
+  a pair that the `context` option requires. A changed data key wrapped by a Symmetric Encryption keyring whose cipher
+  is not authenticated, such as the gem's default, AES-256-CBC, can also decrypt to another data key, which the file's
+  key commitment rejects as `Corrupt`.
 * A key for `.enc` that is not the one that the data was encrypted with also raises `Corrupt`, since the cipher
   cannot tell it apart from corrupt data, while a version of the cipher that is not configured raises `MissingKey`.
   For PGP, gpg tells them apart: a session key that does not decrypt with the key that it names is a damaged packet,

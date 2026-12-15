@@ -22,10 +22,14 @@ module IOStreams
     # key of its kind names, as text for a failure to show, or nil when it is not of its kind, see .identity, showing
     # the text that it reads from the wrapped data key with .quote.
     module Keyrings
-      autoload :RawAes, "io_streams/encrypted/keyrings/raw_aes"
+      autoload :RawAes,              "io_streams/encrypted/keyrings/raw_aes"
+      autoload :SymmetricEncryption, "io_streams/encrypted/keyrings/symmetric_encryption"
 
       # The class that builds each type of keyring that IOStreams builds in, by the name of its type.
-      TYPES = {raw_aes: :RawAes}.freeze
+      TYPES = {
+        raw_aes:              :RawAes,
+        symmetric_encryption: :SymmetricEncryption
+      }.freeze
 
       # The registry of keyrings by name, which is replaced rather than modified, under the lock, so that it can be read
       # without the lock while another thread registers one, such as at boot.

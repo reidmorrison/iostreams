@@ -79,6 +79,9 @@ without holding it in memory, and its plaintext is never written to the store.
 read. A partner who should be able to read a file, but not to hold your key, needs public-key encryption, which PGP
 provides: you encrypt with their public key, and only their private key decrypts it.
 
+`.enc` files keep working as before. To write `.encrypted` files instead, with your Symmetric Encryption keys or new
+ones, see [Moving from `.enc`](#moving-from-enc).
+
 ## Keyrings
 
 A keyring holds a key of your application's, and wraps each file's data key with it. Several keyrings can wrap the same
@@ -88,6 +91,7 @@ data key, and any one of them then reads the file. IOStreams has these types of 
 | Type | Wraps the data key with | Read in other languages by |
 |------|-------------------------|----------------------------|
 | `:raw_aes` | An AES key of 256 bits that you keep, see [Raw AES keyrings](#raw-aes-keyrings) | Every AWS Encryption SDK, with a Raw AES keyring of the same namespace, name and key |
+| `:symmetric_encryption` | The ciphers that the symmetric-encryption gem is configured with, as for `.enc` files, see [Symmetric Encryption keyrings](#symmetric-encryption-keyrings) | None: only Ruby, with the same Symmetric Encryption configuration |
 
 Register each keyring under a name once, as your application starts:
 
@@ -130,6 +134,52 @@ keyring.inspect
 ~~~
 
 Keep the key itself out of the source code and the logs, as you would a database password.
+
+### Symmetric Encryption keyrings
+
+An application that already encrypts `.enc` files with the
+[symmetric-encryption](https://github.com/reidmorrison/symmetric-encryption) gem can wrap the data keys of
+`.encrypted` files with the same keys, so that it needs no new secret, see [Moving from `.enc`](#moving-from-enc):
+
+~~~ruby
+IOStreams.register_keyring(:default, IOStreams.keyring(:symmetric_encryption))
+~~~
+
+It takes no arguments: it asks the gem's primary cipher to encrypt each file's data key, with a new random IV, and the
+gem's own header, which records the version of the cipher. To read a file, the gem decrypts the data key with the
+cipher of that version, among the primary and secondary ciphers of its configuration, so a key is rotated as Symmetric
+Encryption rotates its keys: a new primary cipher writes new files, and the old one, kept as a secondary cipher, still
+reads the files that it wrapped. A file whose cipher is not configured raises `MissingKey`, naming its version:
+
+~~~
+IOStreams::Errors::StreamFailure: No keyring unwraps a data key of the encrypted data, which is wrapped with the
+Symmetric Encryption cipher of version 3: register a keyring of that key, see IOStreams.register_keyring. ...
+~~~
+
+* **Install and configure the gem first.** `IOStreams.keyring(:symmetric_encryption)` loads the gem, raising
+  `LoadError` when it is not installed, and raises `SymmetricEncryption::ConfigError` when it has no cipher
+  configured yet, such as before `SymmetricEncryption.load!`. Rails loads `config/symmetric-encryption.yml` before
+  the initializers run, so register the keyring in an initializer.
+* **Only Ruby reads its files,** with the same Symmetric Encryption configuration, since no AWS Encryption SDK has
+  such a keyring. For files that other languages read too, wrap each one with a second keyring as well, such as a raw
+  AES keyring, which any one of them then reads, see [Several keyrings on one file](#several-keyrings-on-one-file):
+
+  ~~~ruby
+  raw_aes = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
+  IOStreams.register_keyring(:symmetric_encryption, IOStreams.keyring(:symmetric_encryption))
+  IOStreams.register_keyring(:raw_aes, raw_aes)
+
+  path = IOStreams.path("people.csv.encrypted")
+  path.option(:encrypted, keyring: [:symmetric_encryption, :raw_aes])
+  path.write("name,login\nJack Jones,jjones\n")
+  ~~~
+
+* **The file is encrypted with AES-256-GCM** in authenticated frames, whatever the gem's cipher, which only wraps its
+  data key. A wrapped data key is as strong as that cipher: the gem's default, AES-256-CBC, does not detect a change
+  to it. The file does: a wrapped data key that was changed either does not decrypt, which raises `MissingKey`, or
+  decrypts to another data key, which the file's key commitment rejects as `Corrupt`. Unlike a raw AES keyring, it
+  does not authenticate the encryption context with the wrapped data key, though the file's header still
+  authenticates it.
 
 ### Several keyrings on one file
 
@@ -435,3 +485,33 @@ A setting that is not valid raises `ArgumentError`. When writing, it raises befo
 that is not registered, such as `:default` before any keyring is registered, a context that is not pairs of text or
 holds a reserved key, or a frame length out of range. When reading, it raises before any data is read: a keyring name
 that is not registered, no keyring registered at all, or a context that is not pairs of text.
+
+## Moving from `.enc` {#moving-from-enc}
+
+`.enc` files, which the symmetric-encryption gem encrypts, keep working as they are, with no deprecation, so files
+encrypted years ago stay readable. New files can be written as `.encrypted` instead, whose frames are authenticated
+with AES-256-GCM, and which other languages read with the right keyring. Either way of moving works:
+
+1. **Keep your Symmetric Encryption keys:** register a Symmetric Encryption keyring, which wraps each file's data key
+   with the gem's primary cipher, so no new secret is needed:
+
+   ~~~ruby
+   IOStreams.register_keyring(:default, IOStreams.keyring(:symmetric_encryption))
+   ~~~
+
+   Only Ruby with the same Symmetric Encryption configuration reads these files, unless a second keyring, such as a
+   raw AES keyring, wraps each one too, see [Symmetric Encryption keyrings](#symmetric-encryption-keyrings).
+
+2. **New keys:** register a raw AES keyring of a key from `IOStreams.generate_key`, as in the
+   [Quick start](#quick-start), for files that every AWS Encryption SDK reads.
+
+Then name the files that your application writes `.encrypted`, such as `export.csv.encrypted` where it wrote
+`export.csv.enc`. Existing `.enc` files are still read by their names. To convert one, copy it to an `.encrypted`
+path, which decrypts it and encrypts it again:
+
+~~~ruby
+IOStreams.path("archive/2025/export.csv.encrypted").copy_from("archive/2025/export.csv.enc")
+~~~
+
+An `.enc` file is compressed by default, and an `.encrypted` file is not, so to compress the copy as well, name it
+`.gz.encrypted`, such as `archive/2025/export.csv.gz.encrypted`.
