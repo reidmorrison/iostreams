@@ -31,7 +31,8 @@ module IOStreams
       # as for a raw AES keyring, see #unwrap.
       #
       # It is frozen, and its #inspect shows only the identifier of its key, never its client or the credentials within
-      # it. It holds an AWS client, so like an S3 path, it works only in the main Ractor.
+      # it. It holds an AWS client, so like an S3 path, it works only in the main Ractor, and once it is registered, see
+      # `IOStreams.register_keyring`, no other Ractor can read the registry of keyrings, also for its other keyrings.
       class AwsKms
         # The provider ID of the wrapped data keys of a KMS key, which the format reserves for them.
         PROVIDER_ID = "aws-kms"
@@ -62,7 +63,7 @@ module IOStreams
           return unless wrapped_key.provider_id == PROVIDER_ID
 
           arn = Arn.key(wrapped_key.provider_info)
-          "the AWS KMS key #{arn.inspect}" if arn
+          "the AWS KMS key #{Keyrings.quote(arn)}" if arn
         end
 
         # The ARNs of KMS keys and aliases, as the specification describes them, see framework/aws-kms/aws-kms-key-arn.md:
@@ -200,8 +201,9 @@ module IOStreams
           arn = Arn.key(wrapped_key.provider_info)
           return arn == @key_id if arn
 
+          info = wrapped_key.provider_info
           raise(Encrypted.corrupt("A data key of the encrypted data wrapped with AWS KMS names its key with provider " \
-                                  "information that is not the ARN of a key: #{wrapped_key.provider_info.inspect}"))
+                                  "information that is not the ARN of a key: #{Keyrings.quote(Encrypted.utf8(info) || info)}"))
         end
 
         # Returns [String] the data key that KMS decrypts the wrapped data key to, with the key and the encryption

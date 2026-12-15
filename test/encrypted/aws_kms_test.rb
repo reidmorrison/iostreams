@@ -162,6 +162,13 @@ class EncryptedAwsKmsTest < Minitest::Test
         end
         assert_empty requests
       end
+
+      it "cuts long provider information short in the message of Corrupt" do
+        error = assert_raises(IOStreams::Errors::Corrupt) { keyring.unwrap([kms_key("x" * 65_000)], context) }
+
+        assert_operator error.message.size, :<, 300
+        assert error.message.end_with?("#{('x' * 100).inspect}...")
+      end
     end
 
     describe "failures" do
@@ -273,6 +280,18 @@ class EncryptedAwsKmsTest < Minitest::Test
           assert_equal csv, read(data, keyring: :archive)
           assert_equal([:encrypt], kms.client.api_requests.map { |request| request[:operation_name] })
           assert_equal csv, read(data, keyring: :default)
+        end
+      end
+
+      it "reads a file with another keyring when KMS could not handle the request, or refused it" do
+        with_keyrings(default: kms_keyring, archive: raw_aes) do
+          data = write(keyring: %i[default archive])
+
+          %w[ThrottlingException AccessDeniedException].each do |code|
+            kms.client.stub_responses(:decrypt, code)
+
+            assert_equal csv, read(data)
+          end
         end
       end
 
@@ -388,6 +407,12 @@ class EncryptedAwsKmsTest < Minitest::Test
       it "names the ARN of the key of a wrapped data key of KMS" do
         assert_equal "the AWS KMS key #{key_arn.inspect}", IOStreams::Encrypted::Keyrings::AwsKms.identity(kms_key)
         assert_equal "the AWS KMS key #{key_arn.inspect}", IOStreams::Encrypted::Keyrings.identity(kms_key)
+      end
+
+      it "cuts a long ARN short, since anyone who writes a file chooses it" do
+        arn = "arn:aws:kms:us-east-1:111122223333:key/#{'a' * 65_000}"
+
+        assert_equal "the AWS KMS key #{arn[0, 100].inspect}...", IOStreams::Encrypted::Keyrings::AwsKms.identity(kms_key(arn))
       end
 
       it "answers nil for another wrapped data key, or one of KMS whose provider information is not a key ARN" do

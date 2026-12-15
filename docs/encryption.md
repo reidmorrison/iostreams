@@ -20,7 +20,8 @@ is stored for a file outside the file itself, and only a holder of your key can 
 `.encrypted` files are compatible with the AWS Encryption SDK, so a program in another language can decrypt a file
 that IOStreams wrote, and IOStreams can read a file that it encrypted, see
 [Other languages and the AWS Encryption CLI](#other-languages-and-the-aws-encryption-cli). No gem is needed: Ruby's
-`openssl` encrypts on MRI, and the JDK on JRuby. Only a keyring of AWS KMS needs a gem, `aws-sdk-kms`.
+`openssl` encrypts on MRI, and the JDK on JRuby. Only some keyrings need a gem, such as an AWS KMS keyring, which
+needs `aws-sdk-kms`.
 
 ## Quick start
 
@@ -269,7 +270,11 @@ not exist, or without credentials, raises the exception of the AWS SDK, such as
 `Aws::KMS::Errors::AccessDeniedException`, tagged as `IOStreams::Errors::MissingKey`, since the file cannot be read or
 written until the configuration changes. KMS that cannot be reached, or that cannot handle the request at the time,
 such as when it throttles requests, raises the exception tagged as `IOStreams::Errors::Unavailable`, once the AWS SDK
-has retried it, so that a job can be retried later, see [Failures](#failures).
+has retried it, so that a job can be retried later, see [Failures](#failures). When reading, either is raised only
+when no other keyring unwraps a data key of the file. KMS wraps the data key once the file has been opened, so a
+failure of KMS while writing discards what was written, as any failure during a write does, see
+[Writing](streams#writing): a local file is removed, including an existing file that the write replaces, while nothing
+is uploaded to S3, SFTP or HTTP, so an existing file there is kept.
 
 The keyring holds its client, so build it once, as your application starts, and share it between threads.
 
