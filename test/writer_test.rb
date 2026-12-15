@@ -158,6 +158,13 @@ class WriterTest < Minitest::Test
     describe ".finish_or_abort" do
       let(:output) { StringIO.new(+"") }
 
+      # An object whose #call needs an argument.
+      let :needing_argument do
+        callable = Object.new
+        def callable.call(_io) = nil
+        callable
+      end
+
       # Writes "data" through the framed writer, returning from this method within the block.
       def write_and_return(output)
         FramedWriter.stream(output) do |io|
@@ -342,7 +349,16 @@ class WriterTest < Minitest::Test
           CallingWriter.call_finish_or_abort(finish: :finish) { flunk("ran the block") }
         end
 
-        assert_equal "finish: must respond to #call: :finish", error.message
+        assert_equal "finish: must respond to #call with no arguments: :finish", error.message
+      end
+
+      it "raises ArgumentError for a finish that needs an argument, without running the block" do
+        finish = ->(_io) {}
+        error  = assert_raises(ArgumentError) do
+          CallingWriter.call_finish_or_abort(finish: finish) { flunk("ran the block") }
+        end
+
+        assert_equal "finish: must respond to #call with no arguments: #{finish.inspect}", error.message
       end
 
       it "raises ArgumentError for an abort that cannot be called, without running the block" do
@@ -350,7 +366,48 @@ class WriterTest < Minitest::Test
           CallingWriter.call_finish_or_abort(finish: -> {}, abort: "abort") { flunk("ran the block") }
         end
 
-        assert_equal 'abort: must be nil or respond to #call: "abort"', error.message
+        assert_equal 'abort: must be nil or respond to #call with no arguments: "abort"', error.message
+      end
+
+      it "raises ArgumentError for an abort that needs an argument or a keyword, without running the block" do
+        [needing_argument.method(:call), ->(error:) { error }].each do |abort|
+          error = assert_raises(ArgumentError) do
+            CallingWriter.call_finish_or_abort(finish: -> {}, abort: abort) { flunk("ran the block") }
+          end
+
+          assert_equal "abort: must be nil or respond to #call with no arguments: #{abort.inspect}", error.message
+        end
+      end
+
+      it "raises ArgumentError for an object whose #call needs an argument, without running the block" do
+        assert_raises(ArgumentError) do
+          CallingWriter.call_finish_or_abort(finish: needing_argument) { flunk("ran the block") }
+        end
+      end
+
+      it "takes a callable whose #method is its own" do
+        callable = Struct.new(:method) do # rubocop:disable Lint/StructNewOverride -- a #method that is not Kernel's
+          def call = nil
+        end
+
+        assert_equal :written, CallingWriter.call_finish_or_abort(finish: callable.new("GET")) { :written }
+      end
+
+      it "takes a callable whose #call cannot be found, such as a mock, which answers it with method_missing" do
+        mock = Minitest::Mock.new
+        mock.expect(:call, nil)
+
+        assert_equal :written, CallingWriter.call_finish_or_abort(finish: mock) { :written }
+        mock.verify
+      end
+
+      it "takes a callable whose arguments are optional, or a Proc, which ignores those that it is not given" do
+        taking_any = Object.new
+        def taking_any.call(*) = nil
+
+        [proc { |_io| }, ->(_io = nil) {}, ->(**) {}, taking_any, taking_any.method(:call)].each do |callable|
+          assert_equal :written, CallingWriter.call_finish_or_abort(finish: callable, abort: callable) { :written }
+        end
       end
 
       it "raises ArgumentError without a block" do
@@ -365,7 +422,6 @@ class WriterTest < Minitest::Test
       end
 
       describe "the writer of a format registered with IOStreams.register_extension" do
-        let(:dir) { Dir.mktmpdir("iostreams_writer") }
         let(:path) { IOStreams.path(dir, "data.txt.framed") }
 
         before do
@@ -374,7 +430,6 @@ class WriterTest < Minitest::Test
 
         after do
           IOStreams.deregister_extension(:framed)
-          FileUtils.rm_rf(dir)
         end
 
         it "keeps a finished file when the block leaves early" do

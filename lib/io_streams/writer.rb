@@ -67,17 +67,21 @@ module IOStreams
     #
     # Returns the result of the block.
     #
-    # Raises ArgumentError before the block runs when `finish` or `abort` does not respond to `#call`, or there is no
-    # block, rather than when the output would be finished or discarded.
+    # Raises ArgumentError before the block runs when `finish` or `abort` does not respond to `#call`, or requires an
+    # argument or a keyword, as its `#parameters` say, such as a lambda `->(io) { ... }`, or there is no block, rather
+    # than when the output would be finished or discarded.
     #
     # It is a private class method, which a writer calls on itself, since the writer knows how to finish or discard its
     # own output, while when to do which is the rule of IOStreams. It is not one that others call on a writer, and a
-    # private method can be made public later, while a public one stays public.
+    # private method can be made public later, while a public one stays public. The writers of formats of other gems
+    # call it, as docs/extending.md shows, so its keywords and what they mean stay backward compatible.
     def self.finish_or_abort(finish:, abort: nil, &block)
       raise(ArgumentError, "#{self}.finish_or_abort needs a block that writes the output") unless block
-      raise(ArgumentError, "finish: must respond to #call: #{finish.inspect}") unless finish.respond_to?(:call)
-      unless abort.nil? || abort.respond_to?(:call)
-        raise(ArgumentError, "abort: must be nil or respond to #call: #{abort.inspect}")
+      unless Utils.callable_without_arguments?(finish)
+        raise(ArgumentError, "finish: must respond to #call with no arguments: #{finish.inspect}")
+      end
+      unless abort.nil? || Utils.callable_without_arguments?(abort)
+        raise(ArgumentError, "abort: must be nil or respond to #call with no arguments: #{abort.inspect}")
       end
 
       Utils.finish_or_abort(finish: finish, abort: abort, &block)

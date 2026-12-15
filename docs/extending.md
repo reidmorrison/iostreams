@@ -141,8 +141,8 @@ Each class follows these rules:
   what was written, when the block raises any exception, or its thread is killed while it runs. A block that runs in a
   thread that is already being killed, such as in an `ensure` of its own, cannot be killed again, so its output is
   finished. Each is called with no arguments, and only one of them is called. It returns the result of the block. It
-  is a private class method, so call it on the writer itself, as above. Keep `abort:` from raising, since what it
-  raises replaces the exception of the block.
+  is a private class method of `IOStreams::Writer`, so call it on your writer, which subclasses it, as above. Keep
+  `abort:` from raising, since what it raises replaces the exception of the block.
 * **Check the options of the writer with `self.check`,** which takes the same keyword arguments as `.stream`, for a
   value that cannot be written, a required option that is missing, or a gem that is not installed.
 

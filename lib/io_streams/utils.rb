@@ -630,6 +630,32 @@ module IOStreams
       nil
     end
 
+    # Returns [true|false] whether the value responds to `#call`, and its `#parameters` name no required parameter and
+    # no required keyword, so that it can be called with no arguments. A Proc that is not a lambda has no required
+    # parameter, since it takes nil for each argument that it is not given, but it can have a required keyword.
+    #
+    # Only asks the value whether it responds to `#call`, and otherwise looks at it with the methods of `Kernel`, since
+    # an object that can be called may have methods of the same names, such as a Struct with a `method` member, or none,
+    # such as a mock. Returns true when `#parameters` cannot be found, such as for an object that answers `#call` with
+    # `method_missing`, and when they say nothing of what is required, such as for a delegator or a method of Java,
+    # since only calling it tells.
+    def self.callable_without_arguments?(value)
+      return false unless value.respond_to?(:call)
+
+      # Module#=== asks the class, rather than the value, which can lack #is_a?
+      call = ::Proc === value || ::Method === value ? value : kernel_method(value, :call) # rubocop:disable Style/CaseEquality
+      call.nil? || call.parameters.none? { |type, _name| %i[req keyreq].include?(type) }
+    end
+
+    # Returns [Method] the method of the value of that name, found with `Kernel#method`, rather than the value's own
+    # `#method`, or nil when it cannot be found.
+    def self.kernel_method(value, name)
+      ::Kernel.instance_method(:method).bind_call(value, name)
+    rescue ::NameError, ::TypeError
+      nil
+    end
+    private_class_method :kernel_method
+
     # Returns [true|false] whether the current thread is being killed, such as by `Thread#kill`, and is running its
     # `ensure` blocks, since killing a thread raises no exception that it can rescue.
     def self.thread_aborting?
