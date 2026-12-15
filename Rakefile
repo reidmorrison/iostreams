@@ -131,6 +131,15 @@ task :xlsx_corpus_record do
   XlsxCorpus.record
 end
 
+# The vectors are AWS's, under the Apache License 2.0: https://github.com/awslabs/aws-encryption-sdk-test-vectors
+desc "Check .encrypted against AWS's decrypt test vectors of the AWS Encryption SDK, at the commit that it pins"
+task :encrypted_vectors do
+  $LOAD_PATH.unshift(File.expand_path("lib", __dir__))
+  require "iostreams"
+  require_relative "test/encrypted_vectors"
+  exit(1) unless EncryptedVectors.passed?
+end
+
 # JRuby cannot load the zstd-ruby C extension, so the tests use the zstd-jni jar.
 task test: :zstd_jni if RUBY_ENGINE == "jruby"
 # The upgrade suite runs with the same test helper, which loads the jar.

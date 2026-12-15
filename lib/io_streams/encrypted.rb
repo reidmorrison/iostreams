@@ -1,0 +1,43 @@
+# frozen_string_literal: true
+
+module IOStreams
+  # Files encrypted with AES-256-GCM in frames, each file with a new random data key that a keyring of the application
+  # wraps, in version 2 of the message format of the AWS Encryption SDK, so that the SDKs of other languages, and the
+  # AWS Encryption CLI, read them: the files are compatible with the AWS Encryption SDK. The specification of the
+  # format: https://github.com/awslabs/aws-encryption-sdk-specification, in data-format/ and framework/.
+  #
+  # Each part of the format belongs to a class of its own:
+  # - Header: the fields of the header of a message, which it reads and writes, and how its tag authenticates them.
+  # - Suite: the algorithm suites, and the keys that a suite derives from a data key.
+  # - Context: the encryption context, the pairs of text that are authenticated with a message.
+  # - WrappedKey: a data key as a keyring wraps it, with what identifies the keyring's key.
+  # - Cipher: AES-256-GCM of one frame, or of the tag of a header, on this Ruby.
+  # - FieldReader: reads the fields of the format from an IO, raising for data that ends within one.
+  module Encrypted
+    autoload :Cipher,      "io_streams/encrypted/cipher"
+    autoload :Context,     "io_streams/encrypted/context"
+    autoload :FieldReader, "io_streams/encrypted/field_reader"
+    autoload :Header,      "io_streams/encrypted/header"
+    autoload :Suite,       "io_streams/encrypted/suite"
+    autoload :WrappedKey,  "io_streams/encrypted/wrapped_key"
+
+    # Returns [IOStreams::Errors::StreamFailure] the failure for encrypted data that cannot be read, for the supplied
+    # reason, tagged as `IOStreams::Errors::Corrupt`: data that was changed, damaged or cut short, that is not in this
+    # format at all, or that uses a part of the format that IOStreams does not read, such as version 1.
+    def self.corrupt(reason)
+      Errors::Corrupt.tag(Errors::StreamFailure.new(reason))
+    end
+
+    # Returns [String] the supplied String as UTF-8 text, frozen, or nil when it is not valid UTF-8: text in another
+    # encoding is converted, and a binary String is read as the bytes of UTF-8 text, as IOStreams reads binary keys
+    # elsewhere.
+    def self.utf8(value)
+      text = value.encoding == Encoding::BINARY ? value.dup.force_encoding(Encoding::UTF_8) : value.encode(Encoding::UTF_8)
+      return unless text.valid_encoding?
+
+      text.frozen? ? text : text.dup.freeze
+    rescue EncodingError
+      nil
+    end
+  end
+end
