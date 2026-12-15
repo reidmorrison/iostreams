@@ -403,7 +403,7 @@ module IOStreams
       # Returns the result of the block.
       def with_net_sftp(capability)
         authorize!
-        Utils.load_soft_dependency("net-sftp", capability, "net/sftp") unless defined?(Net::SFTP)
+        Utils.load_soft_dependency("net-sftp", capability, "net/sftp")
 
         result    = nil
         connected = false
