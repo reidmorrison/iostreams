@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require "timeout"
 
 # A ChunkReader reads data that arrives one chunk at a time like an IO, so that every stream the application reads, such
 # as a decompressor, an S3 object, an HTTP response or what gpg decrypts, reads the same way, whatever size its chunks.
@@ -76,6 +77,77 @@ class ChunkReaderTest < Minitest::Test
 
     def next_chunk
       @chunks.shift || raise(IOStreams::Errors::InvalidEncoding.new("\"\\xFF\" is not valid UTF-8", byte_offset: 7))
+    end
+  end
+
+  # Reads the data, returning an empty String at its end rather than nil, unlike `IO#read`.
+  class EmptyAtEnd
+    def initialize(data)
+      @io = StringIO.new(data)
+    end
+
+    def read(length = nil, outbuf = nil)
+      @io.read(length, outbuf) || +""
+    end
+  end
+
+  # Reads each part of the data after empty Strings, as a decryptor does whose frames are larger than a read.
+  class EmptyBeforeEach
+    def initialize(*parts, empty: 1)
+      @reads = parts.flat_map { |part| Array.new(empty) { +"" } << part }
+    end
+
+    def read(_length = nil, _outbuf = nil)
+      @reads.shift
+    end
+  end
+
+  describe IOStreams::ChunkReader::Supplement do
+    let(:empty_reads) { IOStreams::ChunkReader::Supplement::EMPTY_READS }
+
+    it "reads the data that a stream returns after empty Strings, however many fewer than EMPTY_READS in a row" do
+      Timeout.timeout(10) do
+        io = IOStreams::ChunkReader::Supplement.for(EmptyBeforeEach.new("a\n", "b\nc", "\n"))
+
+        assert_equal "a\n", io.gets
+        assert_equal %W[b\n c\n], io.readlines
+        assert_predicate io, :eof?
+
+        stream = EmptyBeforeEach.new("a\n", "b\n", empty: empty_reads - 1)
+
+        assert_equal %W[a\n b\n], IOStreams::ChunkReader::Supplement.for(stream).readlines
+      end
+    end
+
+    it "passes on the empty Strings that the stream's own #read returns before the data, which lines are read past" do
+      io = IOStreams::ChunkReader::Supplement.for(EmptyBeforeEach.new("a\n", "b\n"))
+
+      assert_equal "", io.read(10)
+      assert_equal "a\n", io.read(10)
+
+      lines = []
+      Timeout.timeout(10) do
+        io = IOStreams::ChunkReader::Supplement.for(EmptyBeforeEach.new("a\n", "b\n"))
+        IOStreams.stream(io).each(:line) { |line| lines << line }
+      end
+
+      assert_equal %w[a b], lines
+    end
+
+    it "takes EMPTY_READS empty Strings in a row as the end of the data, rather than reading forever" do
+      Timeout.timeout(10) do
+        io = IOStreams::ChunkReader::Supplement.for(EmptyAtEnd.new("a\nb\n"))
+
+        assert_equal "a\n", io.gets
+        assert_equal "b\n", io.gets
+        assert_nil io.gets
+        assert_predicate io, :eof?
+
+        output = StringIO.new
+        IO.copy_stream(IOStreams::ChunkReader::Supplement.for(EmptyAtEnd.new("a\nb\n")), output)
+
+        assert_equal "a\nb\n", output.string
+      end
     end
   end
 

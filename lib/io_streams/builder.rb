@@ -560,9 +560,9 @@ module IOStreams
     # application registered, whose reader or writer need only yield a stream that responds to
     # `#read(length = nil, outbuf = nil)` or `#write`, and so does a built-in format above it, such as `.enc`, which asks
     # the stream below it for `#eof?`. A stream that already has them, such as that of a built-in format, is returned as it
-    # is, see `IOStreams::ChunkReader::Adapter.for` and `IOStreams::Writable::Adapter.for`.
+    # is, see `IOStreams::ChunkReader::Supplement.for` and `IOStreams::Writable::Supplement.for`.
     def io_like(type, stream)
-      type == :reader ? ChunkReader::Adapter.for(stream) : Writable::Adapter.for(stream)
+      type == :reader ? ChunkReader::Supplement.for(stream) : Writable::Supplement.for(stream)
     end
 
     # Asks the stream's format to open its reader or writer, see `IOStreams::StreamFormat#open_stream`, the stream
