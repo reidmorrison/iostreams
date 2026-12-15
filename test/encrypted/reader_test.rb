@@ -112,6 +112,65 @@ class EncryptedReaderTest < Minitest::Test
         assert_includes error.message, "the raw AES key \"test-2026-12\" of namespace \"iostreams-test\""
       end
 
+      describe "a keyring that raises" do
+        # A keyring whose key service cannot be reached, so that it raises a failure tagged as `Unavailable`.
+        let(:unreachable) do
+          keyring = Object.new
+          def keyring.wrap(_data_key, _context) = nil
+
+          def keyring.unwrap(_wrapped_keys, _context)
+            raise(IOStreams::Errors::Unavailable.tag(IOError.new("The key service cannot be reached")))
+          end
+          keyring
+        end
+
+        it "does not stop a keyring after it from unwrapping a data key, when the failure is tagged with its kind" do
+          with_keyrings(unreachable: unreachable, default: TEST_KEYRING) do
+            assert_equal [plaintext, nil], read(encrypted, keyring: %i[unreachable default])
+            assert_equal [plaintext, nil], read(encrypted)
+          end
+        end
+
+        it "raises its failure, which the caller can rescue by its kind, when no other keyring unwraps a data key" do
+          _, error = with_keyrings(archive: archive, unreachable: unreachable) { read(encrypted) }
+
+          assert_kind_of IOStreams::Errors::Unavailable, error
+          assert_instance_of IOError, error
+          assert_equal "The key service cannot be reached", error.message
+        end
+
+        it "raises the first failure that is tagged with its kind, or the first Unavailable, which a retry can read" do
+          refused = Object.new
+          def refused.wrap(_data_key, _context) = nil
+
+          def refused.unwrap(_wrapped_keys, _context)
+            raise(IOStreams::Errors::MissingKey.tag(IOStreams::Errors::StreamFailure.new("Access denied")))
+          end
+
+          _, error = with_keyrings(refused: refused, archive: archive) { read(encrypted) }
+
+          assert_kind_of IOStreams::Errors::MissingKey, error
+          assert_equal "Access denied", error.message
+
+          [%i[refused unreachable], %i[unreachable refused]].each do |names|
+            _, error = with_keyrings(refused: refused, unreachable: unreachable) { read(encrypted, keyring: names) }
+
+            assert_kind_of IOStreams::Errors::Unavailable, error
+            assert_equal "The key service cannot be reached", error.message
+          end
+        end
+
+        it "raises at once an exception that is not tagged with a kind of failure" do
+          broken = Object.new
+          def broken.wrap(_data_key, _context) = nil
+          def broken.unwrap(_wrapped_keys, _context) = raise(NoMethodError, "undefined method 'decrypt'")
+
+          _, error = with_keyrings(broken: broken, default: TEST_KEYRING) { read(encrypted) }
+
+          assert_instance_of NoMethodError, error
+        end
+      end
+
       it "raises Corrupt for a data key of another length, which a keyring unwrapped" do
         keyring = Object.new
         def keyring.wrap(_data_key, _context) = nil
@@ -271,6 +330,54 @@ class EncryptedReaderTest < Minitest::Test
         assert_equal [plaintext, nil], read(encrypted, context: {"tenant" => "42"})
         assert_equal [plaintext, nil], read(encrypted, context: {"purpose" => "export", "tenant" => "42"})
         assert_equal [plaintext, nil], read(encrypted, context: {})
+      end
+
+      it "raises Corrupt for an encryption context that lacks a pair that it requires before any keyring is asked" do
+        asked   = []
+        keyring = Object.new
+        keyring.define_singleton_method(:wrap) { |data_key, context| TEST_KEYRING.wrap(data_key, context) }
+        keyring.define_singleton_method(:unwrap) do |wrapped_keys, context|
+          asked << context.to_h
+          TEST_KEYRING.unwrap(wrapped_keys, context)
+        end
+
+        assert_corrupt(encrypted, "".b, /where reading requires "tenant" => "43"\z/, keyring: keyring, context: {"tenant" => "43"})
+        assert_empty asked
+        assert_equal [plaintext, nil], read(encrypted, keyring: keyring, context: {"tenant" => "42"})
+        assert_equal [{"purpose" => "export", "tenant" => "42"}], asked
+      end
+
+      it "never reads a message whose encryption context was changed to hold a pair that it requires" do
+        # A keyring that does not bind the context to the wrapped data key, as a raw AES keyring does.
+        unbound = Object.new
+        def unbound.wrap(data_key, _context) = TEST_KEYRING.wrap(data_key, IOStreams::Encrypted::Context.new)
+        def unbound.unwrap(wrapped_keys, _context) = TEST_KEYRING.unwrap(wrapped_keys, IOStreams::Encrypted::Context.new)
+
+        [TEST_KEYRING, unbound].each do |keyring|
+          message = EncryptedMessages.build(plaintext, keyrings: [keyring], context: {"tenant" => "42"})
+          serial  = EncryptedMessages.header(message).context.serialize
+          changed = message.sub(serial, serial.sub("42", "43"))
+
+          refute_equal message, changed
+          handed_on, error = read(changed, keyring: keyring, context: {"tenant" => "43"})
+
+          assert_equal "".b, handed_on
+          if keyring == TEST_KEYRING
+            # The raw AES keyring authenticates the context with the wrapped data key, so its key does not unwrap it.
+            assert_kind_of IOStreams::Errors::MissingKey, error
+          else
+            assert_corrupt(changed, "".b, "The encrypted data was changed or damaged: its authentication tag does not verify",
+                           keyring: keyring, context: {"tenant" => "43"})
+          end
+        end
+      end
+
+      it "cuts short a long value of the encryption context in the message of a pair that differs" do
+        long = EncryptedMessages.build(plaintext, context: {"tenant" => "x" * 300})
+
+        assert_corrupt(long, "".b, "The encryption context of the encrypted data holds \"tenant\" => " \
+                                   "#{('x' * 100).inspect}..., where reading requires \"tenant\" => \"42\"",
+                       context: {"tenant" => "42"})
       end
 
       it "raises Corrupt, naming the pair, for an encryption context that lacks a pair that it requires" do

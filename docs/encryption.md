@@ -188,6 +188,8 @@ class KeyServiceKeyring
   def wrap(data_key, context)
     ciphertext = @client.encrypt(key_name: @key_name, plaintext: data_key, associated_data: context.serialize)
     IOStreams::Encrypted::WrappedKey.new(provider_id: PROVIDER_ID, provider_info: @key_name, ciphertext: ciphertext)
+  rescue KeyService::ConnectionError => e
+    raise(IOStreams::Errors::Unavailable.tag(e))
   end
 
   def unwrap(wrapped_keys, context)
@@ -195,8 +197,19 @@ class KeyServiceKeyring
       next unless wrapped_key.provider_id == PROVIDER_ID && wrapped_key.provider_info == @key_name.b
 
       return @client.decrypt(key_name: @key_name, ciphertext: wrapped_key.ciphertext, associated_data: context.serialize)
+    rescue KeyService::InvalidCiphertext
+      # Wrapped with other key material of the same name, or changed: this key does not unwrap it.
+      next
+    rescue KeyService::ConnectionError => e
+      # The service cannot be reached: reading asks the other keyrings, and raises this when none unwraps a data key.
+      raise(IOStreams::Errors::Unavailable.tag(e))
     end
     nil
+  end
+
+  # A path shows its options, so never show the client, or anything else that could hold a secret.
+  def inspect
+    "#<#{self.class.name} key_name=#{@key_name.inspect}>"
   end
 end
 
@@ -205,6 +218,17 @@ IOStreams.register_keyring(:default, KeyServiceKeyring.new(client: key_service, 
 
 Choose a provider ID of your own, which no other keyring uses. A program in another language reads the file when it
 has a keyring that unwraps the same way.
+
+* **Return `nil` when the key does not unwrap a data key,** such as one wrapped with other key material of the same
+  name, rather than raising the exception of the service's gem, so that the other keyrings are asked, and reading
+  raises `MissingKey` when none of them unwraps one.
+* **Tag a failure of the service itself with its kind,** such as
+  `raise(IOStreams::Errors::Unavailable.tag(exception))` for a service that cannot be reached, so that callers rescue
+  it as they rescue the failures of IOStreams, see [Errors](errors). Reading then still asks the other keyrings, and
+  raises the failure only when none of them unwraps a data key, or the first `Unavailable` when several keyrings
+  raised, since reading again later can succeed.
+* **Give it an `#inspect` that never shows a secret,** since the `#inspect` of a path shows its options, which hold the
+  keyring when it is supplied with the `keyring` option, and the built-in keyrings never show their keys.
 
 ## Options
 
@@ -303,6 +327,9 @@ path.read
 #   where reading requires "tenant" => "7"
 ~~~
 
+The pairs are checked before any keyring is asked to unwrap the data key, so a file written for another purpose
+costs no request of a key service, and its context is authenticated once the data key is unwrapped.
+
 This binds a file to its purpose: every file encrypted with the same key reads with that key, so without a context
 that the reader requires, a file could be swapped for another one encrypted with the same key, such as another
 tenant's file, or an older copy of the same file. Requiring the pairs that a file must hold, such as its tenant or
@@ -383,7 +410,13 @@ Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, ta
 
   A keyring of the right name with other key material does not unwrap it either, nor does a keyring whose wrapped data
   key in the file, or the file's encryption context, was changed, since a changed wrapped key cannot be told apart
-  from the wrong key. A change anywhere else in the file raises `Corrupt`.
+  from the wrong key. A change anywhere else in the file raises `Corrupt`, as does a changed encryption context that
+  no longer holds a pair that the `context` option requires.
+
+  When a keyring raises a failure of its own, tagged with its kind, such as `IOStreams::Errors::Unavailable` for a key
+  service that cannot be reached, reading still asks the other keyrings, and raises that failure, rather than
+  `MissingKey`, only when none of them unwraps a data key, preferring an `Unavailable` failure, since reading again
+  later can succeed.
 
 * **`IOStreams::Errors::Corrupt`:** the file was changed, damaged or cut short, or more data follows its final frame,
   or it is not an `.encrypted` file at all, or its encryption context lacks a pair that the `context` option requires.
@@ -398,7 +431,7 @@ whole of it reads, read it once before processing it, or process it within a dat
 Writing never leaves a file that a reader accepts unless the write finished: an exception raised within the block
 discards the file, and data written to an IO that you supply lacks its final frame, so reading it raises `Corrupt`.
 
-A setting that is not valid raises `ArgumentError` before the file is opened: when writing, a keyring name that is not
-registered, such as `:default` before any keyring is registered, a context that is not pairs of text or holds a
-reserved key, or a frame length out of range; and when reading, a keyring name that is not registered, or no keyring
-registered at all.
+A setting that is not valid raises `ArgumentError`. When writing, it raises before the file is opened: a keyring name
+that is not registered, such as `:default` before any keyring is registered, a context that is not pairs of text or
+holds a reserved key, or a frame length out of range. When reading, it raises before any data is read: a keyring name
+that is not registered, no keyring registered at all, or a context that is not pairs of text.

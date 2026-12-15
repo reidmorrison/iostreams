@@ -42,7 +42,7 @@ module IOStreams
         # nil when it is not a wrapped data key of a raw AES keyring, see `IOStreams::Encrypted::Keyrings.identity`.
         def self.identity(wrapped_key)
           name = key_name(wrapped_key.provider_info)
-          "the raw AES key #{name.inspect} of namespace #{wrapped_key.provider_id.inspect}" if name
+          "the raw AES key #{Keyrings.quote(name)} of namespace #{Keyrings.quote(wrapped_key.provider_id)}" if name
         end
 
         # Returns [String] the name of the key that the provider information of a wrapped data key holds, as UTF-8

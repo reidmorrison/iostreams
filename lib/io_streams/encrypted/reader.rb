@@ -24,18 +24,20 @@ module IOStreams
       # AWS Encryption CLI encrypted with the algorithm suite 0x0478, AES_256_GCM_HKDF_SHA512_COMMIT_KEY, decrypting it as
       # it is read.
       #
-      # It reads the header, asks the keyrings to unwrap one of its data keys, checks the commitment to the data key and
-      # the tag of the header, then hands on the plaintext of each frame once its tag verifies, so that only one frame is
+      # It reads the header, checks that its encryption context holds the pairs that `context` requires, asks the
+      # keyrings to unwrap one of its data keys, checks the commitment to the data key and the tag of the header, which
+      # authenticates the context, then hands on the plaintext of each frame once its tag verifies, so that only one frame is
       # held at a time, and no plaintext that was changed is ever handed on. The plaintext of the final frame is handed
       # on once no data follows it.
       #
       # The stream supplied to the block responds to #read, #readpartial and #eof?, see `IOStreams::ChunkReader`.
       #
       # Parameters
-      #   keyring: [Symbol|String|Array<Symbol|String>|#unwrap]
+      #   keyring: [Symbol|String|Array<Symbol|String>|#wrap and #unwrap]
       #     The keyrings that are asked, in turn, to unwrap a data key of the message, each of which unwraps only a data
       #     key that it wrapped itself, by what identifies its key: the name of a keyring registered with
-      #     `IOStreams.register_keyring`, an Array of names, or a keyring itself, see `IOStreams::Encrypted::Keyrings`.
+      #     `IOStreams.register_keyring`, an Array of names, or a keyring itself, which answers #wrap and #unwrap, see
+      #     `IOStreams::Encrypted::Keyrings`.
       #     Default: every registered keyring
       #
       #   context: [Hash<String, String>]
@@ -51,17 +53,19 @@ module IOStreams
       # data that was changed, damaged, cut short, or followed by more data, that is not encrypted data, or that
       # IOStreams does not read: version 1 of the format, a signed message, of the algorithm suite 0x0578, content that is
       # not framed, frames longer than 16 MiB, more than 16 wrapped data keys, or an encryption context that lacks a pair
-      # that `context` requires.
+      # that `context` requires. When a keyring raised a failure tagged with its kind, such as
+      # `IOStreams::Errors::Unavailable`, and no keyring unwraps a data key, raises that failure instead of
+      # `IOStreams::Errors::MissingKey`, see .unwrap.
       def self.stream(input_stream, keyring: nil, context: nil)
         keyrings = Keyrings.for_reading(keyring)
         required = Context.new(context.nil? ? {} : context)
         header   = tag_failure { Header.read(input_stream, max_wrapped_keys: Encrypted::MAX_WRAPPED_KEYS) }
         check_suite(header.suite)
         check_frame_length(header.frame_length)
+        check_context(header.context, required)
 
         data_key  = unwrap(header, keyrings)
         frame_key = tag_failure { header.frame_key(data_key) }
-        check_context(header.context, required)
 
         io = Plaintext.new(input_stream, Body.new(frame_key, header.message_id, header.frame_length))
         yield io
@@ -90,13 +94,24 @@ module IOStreams
 
       # Returns [String] the data key that the first keyring to unwrap one of the wrapped data keys returns.
       #
-      # Raises `IOStreams::Errors::MissingKey` when none of the keyrings unwraps one, naming the key that each wrapped
-      # data key names, see `IOStreams::Encrypted::Keyrings.identity`.
+      # A keyring that raises a failure tagged with the kind of failure, such as `IOStreams::Errors::Unavailable` for a
+      # key service that cannot be reached, does not stop the others, since another keyring may unwrap a data key of
+      # its own. When none of them unwraps one, the first such failure is raised, so that a caller can rescue it by why
+      # no data key was unwrapped, or the first `IOStreams::Errors::Unavailable` when any keyring raised one, since
+      # reading again later can succeed, which a caller that retries a read that is `Unavailable` relies on. Any other
+      # exception is raised at once.
+      #
+      # Raises `IOStreams::Errors::MissingKey` when none of the keyrings unwraps one, nor raises, naming the key that
+      # each wrapped data key names, see `IOStreams::Encrypted::Keyrings.identity`.
       def self.unwrap(header, keyrings)
+        failure = nil
         keyrings.each do |keyring|
           data_key = keyring.unwrap(header.wrapped_keys, header.context)
           return data_key unless data_key.nil?
+        rescue Errors::StreamError, Errors::StorageError => e
+          failure = e if failure.nil? || (e.is_a?(Errors::Unavailable) && !failure.is_a?(Errors::Unavailable))
         end
+        raise(failure) if failure
 
         identities = header.wrapped_keys.map { |wrapped_key| Keyrings.identity(wrapped_key) }
         message    = "No keyring unwraps a data key of the encrypted data, which #{identities.size == 1 ? 'is' : 'are'} " \
@@ -108,13 +123,20 @@ module IOStreams
       end
       private_class_method :unwrap
 
-      # Raises unless the encryption context of the message, which its tag has verified, holds every required pair.
+      # Raises unless the encryption context of the message holds every required pair.
+      #
+      # It is checked before any keyring is asked to unwrap a data key, so that a message written for another purpose
+      # costs no request of a key service, such as a KMS key whose policy allows only the required pair, which would
+      # refuse it as access denied rather than say which pair differs. A context that was changed to hold the required
+      # pairs is still never read: a keyring that binds the context to the wrapped data key, as a raw AES keyring does,
+      # does not unwrap it, which raises `MissingKey`, and otherwise the tag of the header does not verify, which raises
+      # `Corrupt`. The value that the message holds is cut short, since it is not yet authenticated.
       def self.check_context(context, required)
         pairs = context.to_h
         required.to_h.each_pair do |key, value|
           next if pairs[key] == value
 
-          found = pairs.key?(key) ? "holds #{key.inspect} => #{pairs[key].inspect}" : "lacks the key #{key.inspect}"
+          found = pairs.key?(key) ? "holds #{key.inspect} => #{Encrypted.quote(pairs[key])}" : "lacks the key #{key.inspect}"
           raise(Encrypted.corrupt("The encryption context of the encrypted data #{found}, where reading requires " \
                                   "#{key.inspect} => #{value.inspect}"))
         end

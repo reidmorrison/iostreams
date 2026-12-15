@@ -9291,7 +9291,7 @@ The exception that each stream raises when it cannot read the data, which is tag
 | `.bz2` | `Bzip2::FFI::Error::DataError`, such as its `MagicDataError`, or `Bzip2::FFI::Error::UnexpectedEofError`, or `IOStreams::Errors::StreamFailure` for empty data | Never | Never |
 | `.zst` | `RuntimeError` | Never | Never |
 | `.zip` | `IOStreams::Errors::StreamFailure` for a file whose size or CRC32 is not the one that the zip file records. For a file that is not a zip file, or data that cannot be decompressed, `Zip::Error` from rubyzip on MRI, such as `Zip::DecompressionError`, or, from rubyzip 3.7, `NoMethodError`, `TypeError` or `ArgumentError` for a zip file whose end record is cut short, and `IOStreams::Errors::StreamFailure` on JRuby, which reads zip files with Java | `IOStreams::Errors::StreamFailure` | Never |
-| `.encrypted` | `IOStreams::Errors::StreamFailure` for data that is not `.encrypted` data, is changed, damaged or cut short, or has more data after its final frame, whose encryption context lacks a pair that the `context` option requires, or that uses a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys | Never | `IOStreams::Errors::StreamFailure` when no keyring unwraps any of the file's data keys, naming the key of each one |
+| `.encrypted` | `IOStreams::Errors::StreamFailure` for data that is not `.encrypted` data, is changed, damaged or cut short, or has more data after its final frame, whose encryption context lacks a pair that the `context` option requires, or that uses a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys | Never | `IOStreams::Errors::StreamFailure` when no keyring unwraps any of the file's data keys, naming the key of each one, unless a keyring raised a failure of its own, tagged with its kind, which is raised instead |
 | `.enc` | `OpenSSL::Cipher::CipherError`, or the exceptions of `.gz` for compressed data, or `IOStreams::Errors::StreamFailure` for empty data | Never | `SymmetricEncryption::CipherError` for a version of the cipher that is not configured |
 | `.xlsx`, `.xlsm` | `IOStreams::Errors::StreamFailure` for a workbook of Excel 97-2003 (`.xls`) or one protected by a password, whose message says so; `Zip::Error` from rubyzip, which opens the spreadsheet, for any other file that is not a zip file; `IOStreams::Errors::StreamFailure` tagged as `MissingEntry` for a `sheet_name` that no worksheet has; or `IOStreams::Errors::StreamFailure` for a zip file without the parts of a spreadsheet, a part whose size or CRC32 is not the one that the spreadsheet records, a part whose XML is not well formed, is not UTF-8, or declares a document type, or a cell after Excel's last column, XFD | Never | Never |
 | `.pgp`, `.gpg` | `IOStreams::Pgp::Failure` for data that is not PGP data, is cut short, including a signature that is cut short, which gpg itself does not report, or was changed, such as integrity protection or a signature that does not match it, or for data without integrity protection, unless `ignore_mdc_error: true` is supplied | Never | `IOStreams::Pgp::Failure` for a secret key that is not in the keyring, a passphrase that is missing or wrong, or the public key of a signature that is not in the keyring |
@@ -9463,7 +9463,8 @@ also rescue an attempt to access a path that the application does not allow, suc
   holds raises `MissingKey`, as does a keyring of the right name with other key material, since the data key does
   not unwrap with it. A changed wrapped data key cannot be told apart from other key material, so a file whose
   wrapped data keys of the registered keyrings, or whose encryption context, was changed also raises `MissingKey`,
-  while a change anywhere else in the file raises `Corrupt`.
+  while a change anywhere else in the file raises `Corrupt`, as does a changed encryption context that no longer holds
+  a pair that the `context` option requires.
 * A key for `.enc` that is not the one that the data was encrypted with also raises `Corrupt`, since the cipher
   cannot tell it apart from corrupt data, while a version of the cipher that is not configured raises `MissingKey`.
   For PGP, gpg tells them apart: a session key that does not decrypt with the key that it names is a damaged packet,
@@ -9669,6 +9670,8 @@ class KeyServiceKeyring
   def wrap(data_key, context)
     ciphertext = @client.encrypt(key_name: @key_name, plaintext: data_key, associated_data: context.serialize)
     IOStreams::Encrypted::WrappedKey.new(provider_id: PROVIDER_ID, provider_info: @key_name, ciphertext: ciphertext)
+  rescue KeyService::ConnectionError => e
+    raise(IOStreams::Errors::Unavailable.tag(e))
   end
 
   def unwrap(wrapped_keys, context)
@@ -9676,8 +9679,19 @@ class KeyServiceKeyring
       next unless wrapped_key.provider_id == PROVIDER_ID && wrapped_key.provider_info == @key_name.b
 
       return @client.decrypt(key_name: @key_name, ciphertext: wrapped_key.ciphertext, associated_data: context.serialize)
+    rescue KeyService::InvalidCiphertext
+      # Wrapped with other key material of the same name, or changed: this key does not unwrap it.
+      next
+    rescue KeyService::ConnectionError => e
+      # The service cannot be reached: reading asks the other keyrings, and raises this when none unwraps a data key.
+      raise(IOStreams::Errors::Unavailable.tag(e))
     end
     nil
+  end
+
+  # A path shows its options, so never show the client, or anything else that could hold a secret.
+  def inspect
+    "#<#{self.class.name} key_name=#{@key_name.inspect}>"
   end
 end
 
@@ -9686,6 +9700,17 @@ IOStreams.register_keyring(:default, KeyServiceKeyring.new(client: key_service, 
 
 Choose a provider ID of your own, which no other keyring uses. A program in another language reads the file when it
 has a keyring that unwraps the same way.
+
+* **Return `nil` when the key does not unwrap a data key,** such as one wrapped with other key material of the same
+  name, rather than raising the exception of the service's gem, so that the other keyrings are asked, and reading
+  raises `MissingKey` when none of them unwraps one.
+* **Tag a failure of the service itself with its kind,** such as
+  `raise(IOStreams::Errors::Unavailable.tag(exception))` for a service that cannot be reached, so that callers rescue
+  it as they rescue the failures of IOStreams, see [Errors](errors). Reading then still asks the other keyrings, and
+  raises the failure only when none of them unwraps a data key, or the first `Unavailable` when several keyrings
+  raised, since reading again later can succeed.
+* **Give it an `#inspect` that never shows a secret,** since the `#inspect` of a path shows its options, which hold the
+  keyring when it is supplied with the `keyring` option, and the built-in keyrings never show their keys.
 
 ## Options
 
@@ -9784,6 +9809,9 @@ path.read
 #   where reading requires "tenant" => "7"
 ~~~
 
+The pairs are checked before any keyring is asked to unwrap the data key, so a file written for another purpose
+costs no request of a key service, and its context is authenticated once the data key is unwrapped.
+
 This binds a file to its purpose: every file encrypted with the same key reads with that key, so without a context
 that the reader requires, a file could be swapped for another one encrypted with the same key, such as another
 tenant's file, or an older copy of the same file. Requiring the pairs that a file must hold, such as its tenant or
@@ -9864,7 +9892,13 @@ Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, ta
 
   A keyring of the right name with other key material does not unwrap it either, nor does a keyring whose wrapped data
   key in the file, or the file's encryption context, was changed, since a changed wrapped key cannot be told apart
-  from the wrong key. A change anywhere else in the file raises `Corrupt`.
+  from the wrong key. A change anywhere else in the file raises `Corrupt`, as does a changed encryption context that
+  no longer holds a pair that the `context` option requires.
+
+  When a keyring raises a failure of its own, tagged with its kind, such as `IOStreams::Errors::Unavailable` for a key
+  service that cannot be reached, reading still asks the other keyrings, and raises that failure, rather than
+  `MissingKey`, only when none of them unwraps a data key, preferring an `Unavailable` failure, since reading again
+  later can succeed.
 
 * **`IOStreams::Errors::Corrupt`:** the file was changed, damaged or cut short, or more data follows its final frame,
   or it is not an `.encrypted` file at all, or its encryption context lacks a pair that the `context` option requires.
@@ -9879,10 +9913,10 @@ whole of it reads, read it once before processing it, or process it within a dat
 Writing never leaves a file that a reader accepts unless the write finished: an exception raised within the block
 discards the file, and data written to an IO that you supply lacks its final frame, so reading it raises `Corrupt`.
 
-A setting that is not valid raises `ArgumentError` before the file is opened: when writing, a keyring name that is not
-registered, such as `:default` before any keyring is registered, a context that is not pairs of text or holds a
-reserved key, or a frame length out of range; and when reading, a keyring name that is not registered, or no keyring
-registered at all.
+A setting that is not valid raises `ArgumentError`. When writing, it raises before the file is opened: a keyring name
+that is not registered, such as `:default` before any keyring is registered, a context that is not pairs of text or
+holds a reserved key, or a frame length out of range. When reading, it raises before any data is read: a keyring name
+that is not registered, no keyring registered at all, or a context that is not pairs of text.
 
 ---
 
@@ -11403,6 +11437,44 @@ end
 This page covers the changes that may need updates to your application when upgrading IOStreams,
 and the security issues to check. For every change in each release, see the
 [CHANGELOG](https://github.com/reidmorrison/iostreams/blob/main/CHANGELOG.md).
+
+## Upgrading to v3.1
+
+v3.1 adds `.encrypted` files, see [Encryption](encryption). It changes how a file is read and written only when its
+name holds `.encrypted`, so most applications upgrade without any code changes.
+
+### Files named `.encrypted` are decrypted and encrypted
+
+A file name whose `.encrypted` is its last extension, or is followed only by the extensions of other streams, such as
+`people.csv.encrypted` or `backup.encrypted.gz`, now names an `.encrypted` file, which IOStreams decrypts when reading
+it and encrypts when writing it. v3.0 did not know the extension, so it read and wrote such a file as it was stored,
+apart from the streams that follow it, such as the gzip of `backup.encrypted.gz`. A name whose `.encrypted` is followed
+by a format rather than a stream, such as `data.encrypted.csv`, is read and written as before, and so is every name
+when the application registers its own `.encrypted` extension with `IOStreams.register_extension`, which replaces
+IOStreams' own.
+
+So reading or copying such a file raises `ArgumentError` until a keyring is registered, and
+`IOStreams::Errors::MissingKey` when no registered keyring unwraps its data key, while writing one raises
+`ArgumentError` until a keyring is registered as `:default`. That includes the files that the
+[AWS Encryption CLI](encryption#other-languages-and-the-aws-encryption-cli) encrypts, which it names `.encrypted` by
+default, and which v3.0 copied as they were stored: v3.1 decrypts such a file only with a keyring of its key, and only
+when it was written in the unsigned suite 0x0478, raising `IOStreams::Errors::Corrupt` for the signed suite that the
+CLI writes by default.
+
+Fix: to handle such a file as v3.0 did, choose its streams yourself. Read and write a name that ends in `.encrypted`
+as it is stored with `#raw`, or copy it with `convert: false`, and name the other streams of a name such as
+`backup.encrypted.gz` with `#stream`:
+
+```ruby
+# Read the file as it is stored, without decrypting it
+data = IOStreams.path("people.csv.encrypted").raw.read
+
+# Copy the file as it is stored
+IOStreams.path("archive/people.csv.encrypted").copy_from("inbox/people.csv.encrypted", convert: false)
+
+# Decompress the file, without decrypting what it holds
+data = IOStreams.path("backup.encrypted.gz").stream(:gz).read
+```
 
 ## Upgrading to v3.0
 

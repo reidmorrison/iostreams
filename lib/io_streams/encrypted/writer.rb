@@ -44,7 +44,7 @@ module IOStreams
       # partial data, and every reader raises for it.
       #
       # Parameters
-      #   keyring: [Symbol|String|Array<Symbol|String>|#wrap]
+      #   keyring: [Symbol|String|Array<Symbol|String>|#wrap and #unwrap]
       #     The keyring that wraps the data key: the name of a keyring registered with `IOStreams.register_keyring`, an
       #     Array of names, of up to 16 keyrings, each of which wraps the data key, so that each one alone reads the
       #     message, or a keyring itself, see `IOStreams::Encrypted::Keyrings`.
@@ -144,20 +144,31 @@ module IOStreams
         private
 
         # Returns [Integer] the number of bytes of plaintext written.
+        #
+        # Seals each frame from the data itself, without copying more of it than one frame at a time, so that a large
+        # write, such as of a whole file as one String, does not hold a copy of it.
         def write_data(data)
-          size = data.bytesize
-          return size if size.zero?
-
-          @buffer << (data.encoding == ::Encoding::BINARY ? data : data.b)
-          return size if @buffer.bytesize <= @frame_length
-
+          size   = data.bytesize
           offset = 0
-          while @buffer.bytesize - offset > @frame_length
-            @output_stream.write(@body.seal(@buffer.byteslice(offset, @frame_length)))
+          unless @buffer.empty?
+            offset = [@frame_length - @buffer.bytesize, size].min
+            @buffer << data.byteslice(0, offset).b
+            return size if offset == size
+
+            seal(@buffer)
+            @buffer = String.new(encoding: Encoding::BINARY)
+          end
+          while size - offset > @frame_length
+            seal(data.byteslice(offset, @frame_length).b)
             offset += @frame_length
           end
-          @buffer = @buffer.byteslice(offset..)
+          @buffer << data.byteslice(offset..).b
           size
+        end
+
+        # Writes the frame of the plaintext.
+        def seal(plaintext)
+          @output_stream.write(@body.seal(plaintext))
         end
       end
     end

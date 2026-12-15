@@ -163,6 +163,14 @@ class EncryptedRawAesTest < Minitest::Test
                      IOStreams::Encrypted::Keyrings::RawAes.identity(keyring.wrap(data_key, context))
       end
 
+      it "cuts short a long namespace and name, which anyone who writes a message chooses" do
+        info    = ("n" * 300).b + [128, 12].pack("NN") + ("i" * 12)
+        wrapped = IOStreams::Encrypted::WrappedKey.new(provider_id: "s" * 300, provider_info: info, ciphertext: "")
+
+        assert_equal "the raw AES key #{('n' * 100).inspect}... of namespace #{('s' * 100).inspect}...",
+                     IOStreams::Encrypted::Keyrings::RawAes.identity(wrapped)
+      end
+
       it "answers nil for another wrapped data key" do
         other = IOStreams::Encrypted::WrappedKey.new(provider_id: "aws-kms", provider_info: "arn:aws:kms:x", ciphertext: "")
 

@@ -64,6 +64,30 @@ class EncryptedWriterTest < Minitest::Test
         assert_equal "", read(empty)
       end
 
+      it "seals the same frames whatever the size of each write" do
+        [plaintext, plaintext.byteslice(0, 32)].each do |data|
+          sizes = [1, 15, 16, 17, 33, data.bytesize].map do |part|
+            message = write(data, part: part, frame_length: 16)
+
+            assert_equal data, read(message)
+            message.bytesize
+          end
+
+          assert_equal 1, sizes.uniq.size
+        end
+      end
+
+      it "seals text in one write as its bytes, splitting a character between frames" do
+        text    = "café, naïve, " * 10
+        output  = StringIO.new(+"".b)
+        IOStreams.stream(output).stream(:encrypted, frame_length: 16).writer do |io|
+          io << "\xFF".b
+          io << text
+        end
+
+        assert_equal "\xFF".b + text.b, read(output.string)
+      end
+
       it "writes frames of 64 KiB by default" do
         data    = Random.bytes(150_000)
         message = write(data, part: 70_000)

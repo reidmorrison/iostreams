@@ -13,11 +13,14 @@ module IOStreams
     #     `IOStreams::Encrypted::WrappedKey`, that is the keyring's own, or nil when none of them is, or none unwraps
     #     with its key.
     # Each receives the encryption context of the message, an `IOStreams::Encrypted::Context`, whose `#to_h` returns its
-    # pairs, and `#serialize` the bytes that the message authenticates.
+    # pairs, and `#serialize` the bytes that the message authenticates. A keyring tags a failure of its own, such as of
+    # its key service, with the kind of failure, such as `IOStreams::Errors::Unavailable`, so that the reader asks the
+    # other keyrings, and raises it only when none of them unwraps a data key.
     #
     # A built-in type is a class of this module that its table names, see TYPES, which builds a keyring from the keyword
     # arguments of `IOStreams.keyring`, and which can also answer `.identity(wrapped_key)`: the key that a wrapped data
-    # key of its kind names, as text for a failure to show, or nil when it is not of its kind, see .identity.
+    # key of its kind names, as text for a failure to show, or nil when it is not of its kind, see .identity, showing
+    # the text that it reads from the wrapped data key with .quote.
     module Keyrings
       autoload :RawAes, "io_streams/encrypted/keyrings/raw_aes"
 
@@ -31,6 +34,10 @@ module IOStreams
 
       # Registers the keyring under the supplied name, replacing any that the name had, see
       # `IOStreams.register_keyring`. Returns the keyring.
+      #
+      # The registry holds the keyring as it is, since a keyring of the application, such as one that holds the client
+      # of its key service, may not be frozen. A keyring that is not shareable, see `Ractor.shareable?`, makes the
+      # registry unreadable in a Ractor other than the main Ractor, while the built-in keyrings are frozen.
       #
       # Raises ArgumentError for a name that is not a Symbol or a String, or is empty, and for a keyring that does not
       # answer #wrap and #unwrap.
@@ -95,15 +102,14 @@ module IOStreams
 
         info = Encrypted.utf8(wrapped_key.provider_info)
         info = nil unless info&.match?(/\A[[:print:]]+\z/)
-        "the key of provider #{text(wrapped_key.provider_id)}#{" with provider information #{text(info)}" if info}"
+        "the key of provider #{quote(wrapped_key.provider_id)}#{" with provider information #{quote(info)}" if info}"
       end
 
-      # Returns [String] the text, shown with its quotes, cut short when it is long, since a message can hold up to
-      # 64 KiB of it.
-      def self.text(value)
-        value.length > 100 ? "#{value[0, 100].inspect}..." : value.inspect
+      # Returns [String] text read from a wrapped data key of a message, as a failure shows it: with its quotes, and cut
+      # short when it is long, see `IOStreams::Encrypted.quote`, for a built-in type's .identity.
+      def self.quote(value)
+        Encrypted.quote(value)
       end
-      private_class_method :text
 
       # Returns [Array] the keyrings that the option names, each once.
       def self.resolve(option)
