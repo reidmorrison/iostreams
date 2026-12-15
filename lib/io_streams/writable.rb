@@ -146,11 +146,25 @@ module IOStreams
     end
 
     # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, with the methods of Writable that it
-    # lacks. Every other method is the writer's own, such as `#flush`.
+    # lacks. Every other method is the writer's own, such as `#flush`, apart from returning self where the writer
+    # returns itself, see #own_result.
     class Adapter < SimpleDelegator
       include Writable
 
       private
+
+      # Passes every other method on to the writer, as SimpleDelegator does, such as `#flush`, see #own_result.
+      def method_missing(...) # rubocop:disable Style/MissingRespondToMissing -- SimpleDelegator answers for the writer
+        own_result(super)
+      end
+
+      # Returns what a method of the writer returned, or self in its place when that is the writer, as `IO#flush` and
+      # `IO#<<` return the IO, so that the application goes on writing with the methods of an IO that this class
+      # supplies, rather than with the writer, which can lack them, such as `Bzip2::FFI::Writer`, whose `#flush` returns
+      # it, and whose `#puts` is the private one of `Kernel`, so that `io.flush.puts("a")` writes as it does to an IO.
+      def own_result(result)
+        result.equal?(__getobj__) ? self : result
+      end
 
       # Writes nothing for empty data, which some gems reject, such as `SymmetricEncryption::Writer` on JRuby, whose
       # OpenSSL raises `ArgumentError: data must not be empty` from `Cipher#update`, while an IO writes nothing.
@@ -166,7 +180,9 @@ module IOStreams
     # `#write`, with the methods of an IO that write that it lacks, so that the code that writes a path works whichever
     # format its file name names, see `IOStreams::Builder#io_like`. Each method that it has is its own, such as its
     # `#puts` or `#flush`, as before IOStreams supplied the others, apart from `#write` of anything but one String, which
-    # writes the text of each object, as `IO#write` does.
+    # writes the text of each object, as `IO#write` does, and from returning self where the stream returns itself, such
+    # as from its `#<<`, as `IO#<<` returns the IO, so that `io << "a" << "b"` and `(io << "a").puts("b")` write with
+    # the methods that a Supplement supplies, see `IOStreams::Writable::Adapter#own_result`.
     class Supplement < Adapter
       # Returns the supplied stream in a Supplement, or the stream itself when it already responds to each method of an
       # IO that writes, those of Writable, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
@@ -211,21 +227,9 @@ module IOStreams
 
       private
 
-      # Passes every other method on to the stream, as SimpleDelegator does, such as `#flush`, see #own_result.
-      def method_missing(...) # rubocop:disable Style/MissingRespondToMissing -- SimpleDelegator answers for the stream
-        own_result(super)
-      end
-
       # Returns [true|false] whether the stream has the method itself, so that it is called rather than supplied.
       def own?(name)
         __getobj__.respond_to?(name)
-      end
-
-      # Returns what a method of the stream returned, or self in its place when that is the stream, such as from its
-      # `#<<`, which returns it as `IO#<<` returns the IO, so that the application goes on writing with the methods
-      # that a Supplement supplies, such as `io << "a" << "b"` or `(io << "a").puts("b")`.
-      def own_result(result)
-        result.equal?(__getobj__) ? self : result
       end
     end
   end

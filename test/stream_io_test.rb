@@ -352,6 +352,28 @@ class StreamIOTest < Minitest::Test
         assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", result
       end
 
+      # Rather than the writer of a gem within it, such as `Bzip2::FFI::Writer`, whose `#flush` returns that writer,
+      # which lacks the methods of an IO that the stream has, such as `#puts`.
+      it "returns itself from #flush, as IO#flush returns the IO, for the #{name.inspect} stream" do
+        Dir.mktmpdir do |dir|
+          path = IOStreams.path(dir, "people.#{name}")
+          path = path.option(name, **writer_options) unless writer_options.empty?
+          path.writer do |io|
+            io.puts("id,name")
+            # Not every stream has `#flush`, such as that of zip, whose gem's writer has none.
+            flushed = io.respond_to?(:flush) ? io.flush : io
+
+            assert_same io, flushed
+            flushed.puts("1,Jack")
+          end
+
+          path = IOStreams.path(dir, "people.#{name}")
+          path = path.option(name, **reader_options) unless reader_options.empty?
+
+          assert_equal "id,name\n1,Jack\n", path.read
+        end
+      end
+
       # A String that IO#puts writes as it is, rather than as its #to_s.
       let(:subclass) do
         Class.new(String) do
@@ -472,6 +494,23 @@ class StreamIOTest < Minitest::Test
       end
 
       assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", IOStreams.stream(StringIO.new(output.string)).stream(:enc).read
+    end
+
+    # Rather than the output stream below it, which `SymmetricEncryption::Writer#flush` returns, so that what was written
+    # to it was not encrypted.
+    it "returns itself from #flush, as IO#flush returns the IO, for an uncompressed :enc stream" do
+      Dir.mktmpdir do |dir|
+        path = IOStreams.path(dir, "people.csv.enc")
+        path.option(:enc, compress: false).writer do |io|
+          io.puts("id,name")
+
+          assert_same io, io.flush
+          io.flush.puts("1,Jack")
+        end
+
+        refute_includes File.binread(File.join(dir, "people.csv.enc")), "Jack"
+        assert_equal "id,name\n1,Jack\n", path.read
+      end
     end
   end
 
