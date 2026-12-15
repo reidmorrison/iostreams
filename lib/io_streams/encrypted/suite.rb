@@ -16,12 +16,27 @@ module IOStreams
     # ECDSA, which IOStreams does not verify: it is known so that a reader can name it when it refuses it.
     class Suite
       # The keys that a suite derives from a data key: the key that encrypts the frames and the tag of the header, and
-      # the commitment to the data key, which the header holds. Its #inspect does not show the frame key.
-      Keys = Data.define(:frame_key, :commitment) do
-        def inspect
-          "#<#{self.class.name} frame_key=[REDACTED] commitment=#{commitment.unpack1('H*')}>"
+      # the commitment to the data key, which the header holds.
+      #
+      # #inspect and #to_s show the frame key filtered, and so does `pp`, which uses #inspect. It is not a Data, whose
+      # `pp`, #to_h and pattern matching would show or hand out the frame key.
+      class Keys
+        # Returns [String] the key of the frames and of the tag of the header, frozen.
+        attr_reader :frame_key
+
+        # Returns [String] the commitment to the data key, frozen.
+        attr_reader :commitment
+
+        def initialize(frame_key, commitment)
+          @frame_key  = frame_key.freeze
+          @commitment = commitment.freeze
+          freeze
         end
-        alias_method :to_s, :inspect
+
+        def inspect
+          "#<#{self.class.name} frame_key=#{Utils::FILTERED} commitment=#{commitment.unpack1('H*')}>"
+        end
+        alias to_s inspect
       end
 
       # The number of bytes of a data key.
@@ -65,7 +80,7 @@ module IOStreams
           raise(ArgumentError, "A message ID must be a String of #{SALT_LENGTH} bytes")
         end
 
-        Keys.new(frame_key: hkdf(data_key, message_id, @derive_info), commitment: hkdf(data_key, message_id, COMMIT_INFO))
+        Keys.new(hkdf(data_key, message_id, @derive_info), hkdf(data_key, message_id, COMMIT_INFO))
       end
 
       # Returns [String] the ID and the name of the suite, such as "0x0478 (AES_256_GCM_HKDF_SHA512_COMMIT_KEY)".

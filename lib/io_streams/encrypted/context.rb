@@ -37,7 +37,9 @@ module IOStreams
         count.times do |index|
           key   = text(fields.sized("the key of pair #{index + 1}"), "key of pair #{index + 1}")
           value = text(fields.sized("the value of pair #{index + 1}"), "value of pair #{index + 1}")
-          raise(Encrypted.corrupt("The encryption context in the header holds the key #{key.inspect} twice")) if pairs.key?(key)
+          if pairs.key?(key)
+            raise(Encrypted.corrupt("The encryption context in the header holds the key #{Encrypted.quote(key)} twice"))
+          end
 
           pairs[key] = value
         end

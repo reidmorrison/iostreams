@@ -266,10 +266,24 @@ class EncryptedHeaderTest < Minitest::Test
         assert_raises(IOStreams::Errors::Corrupt) { read(replace(3, (sealed.getbyte(3) ^ 1).chr)).frame_key(data_key) }
       end
 
+      it "raises Corrupt for a data key of another length, which a keyring unwrapped from the message" do
+        [16, 31, 33, 48].each do |length|
+          assert_corrupt("The data key of the encrypted data is #{length} bytes, not the 32 of its algorithm suite") do
+            read(sealed).frame_key(data_key.byteslice(0, length).ljust(length, "\x01".b))
+          end
+        end
+      end
+
       it "raises ArgumentError for a header that was not read" do
         error = assert_raises(ArgumentError) { header.frame_key(data_key) }
 
         assert_equal "A header that was not read has no tag to verify", error.message
+      end
+
+      it "raises ArgumentError for a data key that is not a String" do
+        error = assert_raises(ArgumentError) { read(sealed).frame_key(nil) }
+
+        assert_equal "A data key must be a String, not a NilClass", error.message
       end
     end
 
@@ -350,6 +364,29 @@ class EncryptedHeaderTest < Minitest::Test
       assert_equal "The provider_id of a wrapped key must be a String, not a Symbol", error.message
       assert_raises(ArgumentError) { IOStreams::Encrypted::WrappedKey.new(provider_id: "a", provider_info: nil, ciphertext: "c") }
       assert_raises(ArgumentError) { IOStreams::Encrypted::WrappedKey.new(provider_id: "a", provider_info: "b", ciphertext: 1) }
+    end
+
+    it "serializes each value preceded by its length in 2 bytes, which it reads back" do
+      wrapped_key = IOStreams::Encrypted::WrappedKey.new(provider_id: "fournisseur-é", provider_info: "", ciphertext: "\xFF\x00".b)
+      serialized  = "\x00\x0Efournisseur-\xC3\xA9\x00\x00\x00\x02\xFF\x00".b
+
+      assert_equal serialized, wrapped_key.serialize
+      assert_equal Encoding::BINARY, wrapped_key.serialize.encoding
+      fields = IOStreams::Encrypted::FieldReader.new(StringIO.new(serialized), "The encrypted data")
+
+      assert_equal wrapped_key, IOStreams::Encrypted::WrappedKey.read(fields, 1)
+      assert_predicate fields, :eof?
+    end
+
+    it "raises Corrupt when it reads a provider ID that is not UTF-8 text, or data that ends within it" do
+      fields = IOStreams::Encrypted::FieldReader.new(StringIO.new("\x00\x01\xFF\x00\x00\x00\x00".b), "The encrypted data")
+      error  = assert_raises(IOStreams::Errors::Corrupt) { IOStreams::Encrypted::WrappedKey.read(fields, 3) }
+
+      assert_equal "The provider ID of wrapped data key 3 in the header of the encrypted data is not valid UTF-8", error.message
+      fields = IOStreams::Encrypted::FieldReader.new(StringIO.new("\x00\x01a\x00\x00\x00\x05abc".b), "The encrypted data")
+      error  = assert_raises(IOStreams::Errors::Corrupt) { IOStreams::Encrypted::WrappedKey.read(fields, 2) }
+
+      assert_equal "The encrypted data ends within the ciphertext of wrapped data key 2 in its header", error.message
     end
 
     it "raises ArgumentError for a provider ID that is not UTF-8 text" do

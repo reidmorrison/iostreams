@@ -132,19 +132,7 @@ module IOStreams
                                   "#{max_wrapped_keys} that are read"))
         end
 
-        (1..count).each_with_object([]) do |number, wrapped_keys|
-          provider_id = fields.sized("the provider ID of wrapped data key #{number} in its header").force_encoding(Encoding::UTF_8)
-          unless provider_id.valid_encoding?
-            raise(Encrypted.corrupt("The provider ID of wrapped data key #{number} in the header of the encrypted data is " \
-                                    "not valid UTF-8"))
-          end
-
-          wrapped_keys << WrappedKey.new(
-            provider_id:   provider_id,
-            provider_info: fields.sized("the provider information of wrapped data key #{number} in its header"),
-            ciphertext:    fields.sized("the ciphertext of wrapped data key #{number} in its header")
-          )
-        end
+        (1..count).each_with_object([]) { |number, wrapped_keys| wrapped_keys << WrappedKey.read(fields, number) }
       end
       private_class_method :read_wrapped_keys
 
@@ -215,8 +203,10 @@ module IOStreams
       # in the header is shown to be the one to that data key, and the tag of the header verifies with that key, so that
       # neither the header nor the data key has been changed.
       #
-      # Raises [IOStreams::Errors::StreamFailure] tagged as `IOStreams::Errors::Corrupt` when the commitment or the tag
-      # does not verify, and ArgumentError for a header that was not read, which has no tag.
+      # Raises [IOStreams::Errors::StreamFailure] tagged as `IOStreams::Errors::Corrupt` when the data key is not of
+      # `IOStreams::Encrypted::Suite::DATA_KEY_LENGTH` bytes, since a keyring unwrapped it from the message, or when the
+      # commitment or the tag does not verify; and ArgumentError for a header that was not read, which has no tag, or a
+      # data key that is not a String.
       #
       # Parameters
       #   data_key: [String]
@@ -224,6 +214,11 @@ module IOStreams
       #     unwrapped from one of the wrapped data keys.
       def frame_key(data_key)
         raise(ArgumentError, "A header that was not read has no tag to verify") unless @tag
+        raise(ArgumentError, "A data key must be a String, not a #{data_key.class}") unless data_key.is_a?(String)
+        unless data_key.bytesize == Suite::DATA_KEY_LENGTH
+          raise(Encrypted.corrupt("The data key of the encrypted data is #{data_key.bytesize} bytes, not the " \
+                                  "#{Suite::DATA_KEY_LENGTH} of its algorithm suite"))
+        end
 
         keys = suite.derive(data_key, message_id)
         unless ::OpenSSL.fixed_length_secure_compare(keys.commitment, commitment)
@@ -247,11 +242,7 @@ module IOStreams
         body    = [VERSION, suite.id].pack("Cn") << message_id
         context = @context.serialize
         body << [context.bytesize].pack("n") << context << [wrapped_keys.size].pack("n")
-        wrapped_keys.each do |wrapped_key|
-          [wrapped_key.provider_id, wrapped_key.provider_info, wrapped_key.ciphertext].each do |value|
-            body << [value.bytesize].pack("n") << value.b
-          end
-        end
+        wrapped_keys.each { |wrapped_key| body << wrapped_key.serialize }
         body << [FRAMED, frame_length].pack("CN") << commitment
         body.freeze
       end

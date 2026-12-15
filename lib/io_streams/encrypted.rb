@@ -39,5 +39,12 @@ module IOStreams
     rescue EncodingError
       nil
     end
+
+    # Returns [String] text read from a message, as a failure shows it: with its quotes, and cut short when it is
+    # long, since whoever writes a message chooses that text, and each of its fields can hold up to 64 KiB of it, such
+    # as a key of its encryption context, or the provider ID or information of each wrapped data key.
+    def self.quote(value)
+      value.length > 100 ? "#{value[0, 100].inspect}..." : value.inspect
+    end
   end
 end

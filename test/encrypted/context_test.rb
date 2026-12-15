@@ -182,6 +182,14 @@ class EncryptedContextTest < Minitest::Test
         end
       end
 
+      it "cuts short a long key that it holds twice, since the message chooses it" do
+        key = "é" * 30_000
+
+        assert_corrupt("The encryption context in the header holds the key #{('é' * 100).inspect}... twice") do
+          IOStreams::Encrypted::Context.parse(serialized([key, "1"], [key, "2"]))
+        end
+      end
+
       it "raises Corrupt for a key or a value that is not valid UTF-8" do
         assert_corrupt("The key of pair 1 of the encryption context in the header is not valid UTF-8") do
           IOStreams::Encrypted::Context.parse(serialized(["\xFF".b, "42"]))

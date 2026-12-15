@@ -67,12 +67,18 @@ class EncryptedSuiteTest < Minitest::Test
         assert_equal "A message ID must be a String of 32 bytes", error.message
       end
 
-      it "does not show the frame key in what it returns" do
-        keys = suite.derive(AwsVector::DATA_KEY, AwsVector::MESSAGE_ID)
+      it "does not show the frame key in what it returns, also with pp" do
+        require "pp"
+        keys  = suite.derive(AwsVector::DATA_KEY, AwsVector::MESSAGE_ID)
+        shown = AwsVector::FRAME_KEY.inspect[1..-2]
 
-        refute_includes keys.inspect, AwsVector::FRAME_KEY.unpack1("H*")
-        assert_includes keys.inspect, "frame_key=[REDACTED]"
-        assert_equal keys.inspect, keys.to_s
+        [keys.inspect, keys.to_s, keys.pretty_inspect].each do |text|
+          refute_includes text, shown
+          refute_includes text, AwsVector::FRAME_KEY.unpack1("H*")
+          assert_includes text, "frame_key=[FILTERED]"
+        end
+        refute_respond_to keys, :to_h
+        assert_predicate keys, :frozen?
       end
     end
 

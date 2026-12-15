@@ -6,8 +6,8 @@ module IOStreams
     # its header, through the AES-GCM of the JDK on JRuby, see Jdk, and of OpenSSL otherwise, see Openssl, chosen as
     # the module loads.
     #
-    # Each call uses a new cipher object, and passes no empty data to it: the JDK's cipher refuses to encrypt twice with
-    # the same key and IV, and jruby-openssl's raises for an empty `update`.
+    # Each call uses a new cipher object, and calls `update` with no empty data: the JDK's cipher refuses to encrypt
+    # twice with the same key and IV, and jruby-openssl's raises for an empty `update`.
     #
     # A tag that does not verify raises `IOStreams::Errors::StreamFailure` tagged as `IOStreams::Errors::Corrupt` on
     # both runtimes, with the exception of the library, OpenSSL's `OpenSSL::Cipher::AuthTagError` or the JDK's
