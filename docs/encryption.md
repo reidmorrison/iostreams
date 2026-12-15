@@ -179,24 +179,29 @@ Symmetric Encryption cipher of version 3: register a keyring of that key, see IO
   ~~~
 
 * **The file is encrypted with AES-256-GCM** in authenticated frames, whatever the gem's cipher, which only wraps its
-  data key. A wrapped data key is as strong as that cipher: the gem's default, AES-256-CBC, does not detect a change
-  to it. The file does: a wrapped data key that was changed either does not decrypt, which raises `MissingKey`, or
-  decrypts to another data key, which the file's key commitment rejects as `Corrupt`. Unlike a raw AES keyring, it
-  does not authenticate the encryption context with the wrapped data key, though the file's header still
-  authenticates it.
+  data key. A wrapped data key is as strong as that cipher. AES-256-CBC, the default of symmetric-encryption 4, does
+  not detect a change to it, but the file does: a wrapped data key that was changed either does not decrypt, which
+  raises `MissingKey`, or decrypts to another data key, which the file's key commitment rejects as `Corrupt`.
+  AES-256-GCM, the default of symmetric-encryption 5, detects it, so a wrapped data key that was changed does not
+  decrypt, which raises `MissingKey`. Unlike a raw AES keyring, it does not authenticate the encryption context with
+  the wrapped data key, though the file's header still authenticates it.
 * **Your application's other values are not data keys.** The same keys encrypt your application's own values, such
   as encrypted attributes, whose ciphertext someone may be able to read, and a ciphertext of a value that they know,
   in a file that they wrote, would let them choose its data key, and so its contents, without holding a key. So the
   keyring encrypts a fixed marker after each data key, which no text holds, and unwraps only a data key followed by
   it. The gem's header can also name a key, a cipher or compression, which the gem obeys, so the keyring unwraps only
-  a header of the form that it writes itself. That leaves, under the gem's default cipher, a ciphertext of binary
-  data that ends in the marker, or, under a cipher in a stream mode such as `aes-256-cfb`, ciphertexts of a few values
-  that someone knows. Where someone who can obtain such ciphertexts can also write to the store, read the files with a
-  raw AES keyring alone, such as with `keyring: :raw_aes`.
-* **The gem must decrypt what it encrypts.** symmetric-encryption 4.6 encrypts with `aes-256-gcm`, but does not keep
-  its tag, so it cannot decrypt the result. The keyring decrypts each data key that it wraps before the file is
-  written, and raises `ArgumentError` when the gem does not return it, so that it never writes a file that cannot be
-  read.
+  a header of the form that it writes itself. That leaves, under `aes-256-cbc` or `aes-256-gcm`, a ciphertext of
+  binary data that ends in the marker, or, under a cipher in a stream mode such as `aes-256-cfb`, ciphertexts of a few
+  values that someone knows. Where someone who can obtain such ciphertexts can also write to the store, read the files
+  with a raw AES keyring alone, such as with `keyring: :raw_aes`.
+* **The gem must decrypt what it encrypts.** The keyring works with symmetric-encryption 4.6 and 5.0. 4.6 encrypts
+  with `aes-256-gcm`, but does not keep its tag, so it cannot decrypt the result, while 5.0 keeps the tag and checks
+  it, so from 5.0, `aes-256-gcm`, its default, wraps data keys, and detects a change to one. The keyring decrypts each
+  data key that it wraps before the file is written, and raises `ArgumentError` when the gem does not return it, so
+  that it never writes a file that cannot be read. A data key that `aes-256-cbc` wraps reads with either version, but
+  one that `aes-256-gcm` wraps reads only with 5.0, so that 4.6 raises `MissingKey` for its file, naming the version of
+  the cipher: move every server that reads the files to symmetric-encryption 5.0 before `aes-256-gcm` becomes the
+  primary cipher.
 
 ### AWS KMS keyrings
 
@@ -539,9 +544,9 @@ file, or hand on plaintext that it had not checked yet. So the format adds:
 | One plaintext per file, by key commitment | Plaintext in memory, in the temp files of zip, xlsx and Parquet, or wherever your application puts it |
 | | A file swapped for another one under the same key, unless the encryption context binds it, such as a tenant or date pair that the reader requires, see [Encryption context](#encryption-context) |
 
-A Symmetric Encryption keyring wraps data keys with the gem's cipher, which is not authenticated by default, so its
-files may also be written by someone who holds none of its keys, but can obtain the gem's ciphertexts of data of their
-choosing, see [Symmetric Encryption keyrings](#symmetric-encryption-keyrings).
+A Symmetric Encryption keyring wraps data keys with the gem's cipher, which also encrypts your application's own
+values, so its files may also be written by someone who holds none of its keys, but can obtain the gem's ciphertexts of
+data of their choosing, see [Symmetric Encryption keyrings](#symmetric-encryption-keyrings).
 
 AES-256 holds up against a quantum computer, which roughly halves the strength of a symmetric key, leaving about 128
 bits. A raw AES keyring never sends a key anywhere, so how a file travels to its store does not matter once it is

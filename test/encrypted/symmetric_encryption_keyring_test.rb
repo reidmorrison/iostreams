@@ -50,14 +50,36 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
       SymmetricEncryption.secondary_ciphers = before_secondary
     end
 
-    # Returns [SymmetricEncryption::Cipher] a cipher of aes-256-gcm, which symmetric-encryption 4.6 encrypts, but does
-    # not decrypt, since it does not keep its tag.
-    def gcm_cipher
-      if SymmetricEncryption::VERSION.to_i >= 5
-        skip("symmetric-encryption #{SymmetricEncryption::VERSION} decrypts aes-256-gcm")
-      end
+    # Returns [SymmetricEncryption::Cipher] a cipher of aes-256-gcm of the supplied version, with a new random key, or
+    # the supplied one, which symmetric-encryption 4.6 encrypts, but does not decrypt, since it does not keep its tag,
+    # and symmetric-encryption 5 does, its default cipher.
+    def gcm_cipher(version = 7, key: Random.bytes(32))
+      SymmetricEncryption::Cipher.new(cipher_name: "aes-256-gcm", key: key, iv: Random.bytes(12), version: version)
+    end
 
-      SymmetricEncryption::Cipher.new(cipher_name: "aes-256-gcm", key: Random.bytes(32), iv: Random.bytes(12), version: 7)
+    # Skips the test unless the gem is symmetric-encryption 5 or later, which decrypts aes-256-gcm, and raises
+    # `DecryptionError` for what it does not decrypt.
+    def symmetric_encryption5!
+      return if SymmetricEncryption::VERSION.to_i >= 5
+
+      skip("symmetric-encryption #{SymmetricEncryption::VERSION} does not decrypt aes-256-gcm")
+    end
+
+    # Skips the test unless the gem is symmetric-encryption 4, which does not decrypt aes-256-gcm.
+    def symmetric_encryption4!
+      return if SymmetricEncryption::VERSION.to_i < 5
+
+      skip("symmetric-encryption #{SymmetricEncryption::VERSION} decrypts aes-256-gcm")
+    end
+
+    # Returns [IOStreams::Encrypted::WrappedKey] a wrapped data key of the keyring's provider with the ciphertext.
+    def wrapped_key(ciphertext)
+      IOStreams::Encrypted::WrappedKey.new(provider_id: "symmetric-encryption", provider_info: "0", ciphertext: ciphertext)
+    end
+
+    # Returns [String] a header of the gem with the version and flags, followed by each field, after its length.
+    def gem_header(version, flags, *fields)
+      "@EnC".b + version.chr + flags.chr + fields.map { |field| [field.bytesize].pack("v") + field.b }.join
     end
 
     # Returns [IOStreams::Errors::StreamFailure] what reading the message raised, after checking that it handed on no
@@ -107,10 +129,35 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
       end
 
       it "raises, rather than wrap a data key that the gem does not decrypt" do
+        symmetric_encryption4!
         keyring
 
         with_ciphers(gcm_cipher) do
           assert_raises(ArgumentError) { keyring.wrap(data_key, context) }
+        end
+      end
+
+      it "wraps with aes-256-gcm from symmetric-encryption 5, with a random IV and the auth tag in the gem's header" do
+        symmetric_encryption5!
+        keyring
+
+        with_ciphers(gcm_cipher(4)) do
+          wrapped = keyring.wrap(data_key, context)
+          header  = SymmetricEncryption::Header.new
+          header.parse(wrapped.ciphertext.dup)
+
+          assert_equal "4".b, wrapped.provider_info
+          # The header, of 38 bytes, and the data key and MARKER, encrypted without padding.
+          assert_equal 86, wrapped.ciphertext.bytesize
+          assert_equal 4, header.version
+          assert_equal 12, header.iv.bytesize
+          assert_equal 16, header.auth_tag.bytesize
+          assert_nil header.key
+          assert_nil header.cipher_name
+          assert_nil header.chunk_size
+          refute_predicate header, :compressed?
+          assert_equal data_key + marker, SymmetricEncryption.decrypt(SymmetricEncryption.cipher.encode(wrapped.ciphertext)).b
+          assert_equal data_key, keyring.unwrap([wrapped], context)
         end
       end
 
@@ -158,6 +205,14 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
 
         with_ciphers(cipher(3)) do
           assert_nil keyring.unwrap([wrapped], context)
+        end
+      end
+
+      it "unwraps its next wrapped data key when one names the version of a cipher that is not configured" do
+        other = with_ciphers(cipher(2)) { keyring.wrap(Random.bytes(32), context) }
+
+        with_ciphers(cipher(3)) do
+          assert_equal data_key, keyring.unwrap([other, keyring.wrap(data_key, context)], context)
         end
       end
 
@@ -222,6 +277,71 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
         end
       end
 
+      it "answers nil for a header with an auth tag under a cipher that is not authenticated, which the gem may not check" do
+        iv     = Random.bytes(16)
+        cipher = OpenSSL::Cipher.new("aes-128-cbc").encrypt
+        cipher.key = "1234567890ABCDEF"
+        cipher.iv  = iv
+        # The flags of an IV and an auth tag, of a data key and MARKER encrypted by the cipher of the tests.
+        tagged = gem_header(0, 0x48, iv, Random.bytes(16)) + cipher.update(data_key + marker) + cipher.final
+
+        if SymmetricEncryption::VERSION.to_i < 5
+          gem_header = SymmetricEncryption::Header.new
+          gem_header.parse(tagged.dup)
+
+          assert_equal data_key + marker, gem_header.cipher.binary_decrypt(tagged.dup).b, "the gem does not check the tag"
+        end
+
+        assert_nil keyring.unwrap([wrapped_key(tagged)], context)
+      end
+
+      it "answers nil for a wrapped data key of aes-256-gcm with any byte changed, cut short, or without its auth tag" do
+        symmetric_encryption5!
+
+        with_ciphers(gcm_cipher(4)) do
+          ciphertext = keyring.wrap(data_key, context).ciphertext
+          ciphertext.bytesize.times do |offset|
+            [0x01, 0x80, 0xFF].each do |bits|
+              changed = ciphertext.dup
+              changed.setbyte(offset, changed.getbyte(offset) ^ bits)
+
+              assert_nil keyring.unwrap([wrapped_key(changed)], context), "offset #{offset}, bits #{bits}"
+            end
+
+            assert_nil keyring.unwrap([wrapped_key(ciphertext.byteslice(0, offset))], context), "length #{offset}"
+          end
+
+          header   = SymmetricEncryption::Header.new
+          length   = header.parse(ciphertext.dup)
+          untagged = gem_header(4, 0x40, header.iv) + ciphertext.byteslice(length..)
+
+          assert_nil keyring.unwrap([wrapped_key(untagged)], context)
+        end
+      end
+
+      it "answers nil for a header of aes-256-gcm with the chunk size of a stream, which the gem decrypts as one value" do
+        symmetric_encryption5!
+        key = Random.bytes(32)
+        iv  = Random.bytes(12)
+        # The flags of an IV, an auth tag, and a stream in chunks of 2 ** 16 bytes, which the tag authenticates.
+        authenticated = gem_header(4, 0x4C, iv) + 16.chr
+        cipher        = OpenSSL::Cipher.new("aes-256-gcm").encrypt
+        cipher.key    = key
+        cipher.iv     = iv
+        cipher.auth_data = authenticated
+        data    = cipher.update(data_key + marker) + cipher.final
+        chunked = authenticated + [16].pack("v") + cipher.auth_tag(16) + data
+
+        with_ciphers(gcm_cipher(4, key: key)) do
+          gem_header = SymmetricEncryption::Header.new
+          gem_header.parse(chunked.dup)
+
+          assert_equal 65_536, gem_header.chunk_size
+          assert_equal data_key + marker, gem_header.cipher.binary_decrypt(chunked.dup).b
+          assert_nil keyring.unwrap([wrapped_key(chunked)], context)
+        end
+      end
+
       it "answers nil for a header that nests the gem's headers, rather than exhausting the stack" do
         nested = SymmetricEncryption.cipher.binary_encrypt(data_key, header: false)
         nested = "@EnC".b + 0.chr + 0x20.chr + [nested.bytesize].pack("v") + nested while nested.bytesize + 8 <= 65_535
@@ -283,7 +403,17 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
         end
       end
 
+      it "builds a keyring of aes-256-gcm from symmetric-encryption 5" do
+        symmetric_encryption5!
+
+        with_ciphers(gcm_cipher) do
+          assert_instance_of IOStreams::Encrypted::Keyrings::SymmetricEncryption, IOStreams.keyring(:symmetric_encryption)
+        end
+      end
+
       it "raises when the gem does not decrypt what its primary cipher encrypts" do
+        symmetric_encryption4!
+
         with_ciphers(gcm_cipher) do
           error = assert_raises(ArgumentError) { IOStreams.keyring(:symmetric_encryption) }
 
@@ -455,6 +585,23 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
         assert_equal [IOStreams::Errors::MissingKey, IOStreams::Errors::Corrupt].sort_by(&:name), kinds.uniq.sort_by(&:name)
       end
 
+      it "raises MissingKey, never Corrupt, for any changed byte of the ciphertext of its wrapped data key of aes-256-gcm" do
+        symmetric_encryption5!
+
+        with_ciphers(gcm_cipher(4)) do
+          message    = EncryptedMessages.build("name,login\nJack Jones,jjones\n", keyrings: [keyring])
+          ciphertext = EncryptedMessages.header(message).wrapped_keys.first.ciphertext
+          start      = message.index(ciphertext)
+
+          ciphertext.bytesize.times do |index|
+            error = read_failure(EncryptedMessages.flip(message, start + index), keyring: keyring)
+
+            assert_kind_of IOStreams::Errors::MissingKey, error, "byte #{index}: #{error.message}"
+            refute_kind_of SymmetricEncryption::Error, error
+          end
+        end
+      end
+
       it "raises MissingKey for the gem's ciphertext of a value that the application encrypted, as its data key" do
         [ValueKeyring.new, ValueKeyring.new(Random.bytes(16))].each do |value_keyring|
           message = EncryptedMessages.build("name,amount\nMallory,1000000\n", keyrings: [value_keyring])
@@ -492,6 +639,58 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
 
             assert_kind_of SymmetricEncryption::ConfigError, error
             assert_kind_of IOStreams::Errors::MissingKey, error
+          end
+        end
+      end
+
+      describe "written by another version of symmetric-encryption" do
+        # The ciphers of the keyring that wrapped the data keys of the files `test/files/symmetric_encryption_*.encrypted`,
+        # each written by the version of symmetric-encryption that its name holds, with aes-256-cbc, of version 4, or
+        # aes-256-gcm, of version 5, as its primary cipher, by
+        # `IOStreams.path(file_name).option(:encrypted, keyring: keyring).write(text)`. Each file is read with the cipher
+        # of the version that its wrapped data key names, whichever is the primary cipher.
+        let(:fixture_cbc) do
+          SymmetricEncryption::Cipher.new(cipher_name: "aes-256-cbc", key: "IOStreams fixture key, CBC 2026!",
+                                          iv: "IOStreams IV CBC", version: 4)
+        end
+        let(:fixture_gcm) do
+          SymmetricEncryption::Cipher.new(cipher_name: "aes-256-gcm", key: "IOStreams fixture key, GCM 2026!",
+                                          iv: "IOStreams IV", version: 5)
+        end
+        let(:text) { "name,login\nJack Jones,jjones\n" }
+
+        def fixture(name)
+          File.binread(File.expand_path("../files/symmetric_encryption_#{name}.csv.encrypted", __dir__))
+        end
+
+        it "reads a file that symmetric-encryption 4.6 wrapped with aes-256-cbc" do
+          with_ciphers(fixture_cbc, [fixture_gcm]) do
+            assert_equal [text, nil], EncryptedMessages.read(fixture("4_cbc"), keyring: keyring)
+          end
+        end
+
+        it "reads a file that symmetric-encryption 5 wrapped with aes-256-cbc" do
+          with_ciphers(fixture_cbc, [fixture_gcm]) do
+            assert_equal [text, nil], EncryptedMessages.read(fixture("5_cbc"), keyring: keyring)
+          end
+        end
+
+        it "reads a file that symmetric-encryption 5 wrapped with aes-256-gcm from symmetric-encryption 5" do
+          symmetric_encryption5!
+
+          with_ciphers(fixture_cbc, [fixture_gcm]) do
+            assert_equal [text, nil], EncryptedMessages.read(fixture("5_gcm"), keyring: keyring)
+          end
+        end
+
+        it "raises MissingKey naming the version for a file that symmetric-encryption 5 wrapped with aes-256-gcm with 4" do
+          symmetric_encryption4!
+
+          with_ciphers(fixture_cbc, [fixture_gcm]) do
+            error = read_failure(fixture("5_gcm"), keyring: keyring)
+
+            assert_kind_of IOStreams::Errors::MissingKey, error
+            assert_includes error.message, "which is wrapped with the Symmetric Encryption cipher of version 5: register a keyring"
           end
         end
       end
