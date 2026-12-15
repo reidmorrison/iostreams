@@ -279,10 +279,10 @@ differ in what they detect when a file was changed:
   changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
-* **`.enc` has no integrity check of its own.** Symmetric Encryption 4.6.0, the released version of the gem, encrypts
-  a file with no MAC, using AES-256-CBC by default, so a change to the file is caught only when it happens to break
-  the gzip compression of the data or the padding of the cipher, neither of which is meant to detect a deliberate
-  change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
+* **`.enc` has no integrity check of its own.** No released version of Symmetric Encryption, up to 4.6.0, the
+  latest, writes a MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only when
+  it happens to break the gzip compression of the data or the padding of the cipher, neither of which is meant to
+  detect a deliberate change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
   released, Symmetric Encryption 5.0.0, which authenticates a file that it encrypts with an authenticated cipher, such
   as AES-256-GCM.
 
@@ -336,10 +336,11 @@ data that must stay secret for years needs protection that holds up against such
     `#delete`, use the `net-sftp` gem, whose `net-ssh` offers one, `mlkem768x25519-sha256`, from version 8.3.0, with
     OpenSSL 3.5 or later and version 4.1 or later of the `openssl` gem, or with the `net-ssh-ext` gem. On JRuby they
     use a classical key exchange.
-* **Encrypt the file itself** where the connection cannot be relied on: an `.encrypted` file whose keyrings never
-  send its data key over a network, such as a raw AES keyring, or a PGP file whose every recipient has a post-quantum
-  key, stays protected however it travels, and wherever it is stored. An AWS KMS keyring sends the data key to KMS over
-  TLS, so it is only as safe as that connection, see
+* **Encrypt the file itself** where the connection cannot be relied on: an `.encrypted` file with a raw AES keyring,
+  or a PGP file whose every recipient has a post-quantum key, stays protected however it travels, and wherever it is
+  stored, as long as its key does not travel over such a connection either. A raw AES key that the application fetches
+  from a secrets manager crosses TLS as it is fetched, and an AWS KMS keyring sends each data key to KMS over TLS, so
+  each is only as safe as that connection, see
   [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
 
 ## Temp files

@@ -18,7 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- Documented, in [Choosing encryption](https://iostreams.reidmorrison.com/security#choosing-encryption), that a `.enc` file that symmetric-encryption 4.6.0, its released version, writes is not authenticated: it is encrypted with no MAC, with AES-256-CBC by default, so a change to it can go undetected. The documentation recommends `.encrypted` for new files. `.enc` keeps working as before, and is now documented under [Symmetric Encryption files](https://iostreams.reidmorrison.com/extensions#symmetric-encryption) on the Compression and Encryption page only, after `.encrypted` and `.pgp`.
+- Documented, in [Choosing encryption](https://iostreams.reidmorrison.com/security#choosing-encryption), that a `.enc` file that a released version of symmetric-encryption writes, up to 4.6.0, the latest, is not authenticated: it is encrypted with no MAC, with AES-256-CBC by default, so a change to it can go undetected. The documentation recommends `.encrypted` for new files. `.enc` keeps working as before, and is now documented under [Symmetric Encryption files](https://iostreams.reidmorrison.com/extensions#symmetric-encryption) on the Compression and Encryption page only, after `.encrypted` and `.pgp`.
 
 ## [3.0.0] - 2026-12-12
 

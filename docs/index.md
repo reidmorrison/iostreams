@@ -420,4 +420,4 @@ When a gem is missing, the feature that needs it raises `LoadError`, naming the 
 * [PGP](pgp): encrypting, decrypting, signing and verifying files, and managing keys.
 * [Configuration](config): roots, temp files and logging.
 * [Security](security): allowed paths, untrusted urls, credentials, and choosing encryption.
-* [Upgrading](upgrading): what changed in v3.0, for applications that use an earlier version.
+* [Upgrading](upgrading): what changed in v3.1 and v3.0, for applications that use an earlier version.

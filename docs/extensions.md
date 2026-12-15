@@ -278,9 +278,10 @@ using the ciphers that the application configures for it, such as in `config/sym
 application. When no cipher is configured, reading raises `SymmetricEncryption::ConfigError`, and so does writing,
 before the file is opened.
 
-`.enc` files are read and written as they always have been. A file that Symmetric Encryption 4.6.0, its released
-version, writes is not authenticated, see [Choosing encryption](security#choosing-encryption). To write `.encrypted`
-files instead, with your Symmetric Encryption keys or new ones, see [Moving from `.enc`](encryption#moving-from-enc).
+`.enc` files are read and written as they always have been. A file that a released version of Symmetric Encryption
+writes, up to 4.6.0, the latest, is not authenticated, see [Choosing encryption](security#choosing-encryption). To
+write `.encrypted` files instead, with your Symmetric Encryption keys or new ones, see
+[Moving from `.enc`](encryption#moving-from-enc).
 
 By default each file is compressed with gzip, and then encrypted with a random key and IV of its own. The header at
 the start of the file holds them, the key encrypted with the configured cipher, and records whether the data is
