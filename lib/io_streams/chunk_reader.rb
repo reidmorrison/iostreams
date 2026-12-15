@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "delegate"
+
 module IOStreams
   # Reads data that arrives one chunk at a time, such as the ranges of an S3 object, the body of an HTTP response, or
   # the blocks of a decompressor, like an IO, holding only the chunk that is being read.
@@ -315,6 +317,62 @@ module IOStreams
         return true
       end
       false
+    end
+
+    # The stream that the reader of a format registered with `IOStreams.register_extension` yields, which responds to
+    # `#read(length = nil, outbuf = nil)`, with the methods of an IO that read, those of ChunkReader, which read it a
+    # block at a time, as `IOStreams::BlockReader` reads the reader of a gem. So that the code that reads a path works
+    # whichever format its file name names, see `IOStreams::Builder#reader`. Every other method is the stream's own, such
+    # as `#close`.
+    #
+    # Its reads are not tagged with the kind of failure that an exception means, since the format alone knows it. A
+    # format that tags them yields its own `IOStreams::BlockReader`, which already has these methods, see .for.
+    class Adapter < SimpleDelegator
+      include ChunkReader
+
+      # The number of bytes read from the stream at a time.
+      BLOCK_SIZE = 65_536
+
+      # Returns the supplied stream in an Adapter, or the stream itself when it already responds to each method of an
+      # IO that reads, those of ChunkReader, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
+      # does not respond to `#read`, which an Adapter reads.
+      #
+      # Only public methods count, since every object has the private `#gets`, `#readline` and `#readlines` of `Kernel`,
+      # which read `ARGF`, rather than the stream.
+      def self.for(stream)
+        return stream unless stream.respond_to?(:read)
+        return stream if ChunkReader.public_instance_methods(false).all? { |name| stream.respond_to?(name) }
+
+        new(stream)
+      end
+
+      def initialize(stream)
+        super
+        # A stream whose `#read` takes only a length, such as `read(length = nil)`, is read without a buffer.
+        @block = (::String.new(capacity: BLOCK_SIZE, encoding: ::Encoding::BINARY) if takes_buffer?(stream.method(:read)))
+      end
+
+      # Returns [true|false] whether the stream has been closed, after which every read raises IOError.
+      def closed?
+        stream = __getobj__
+        stream.respond_to?(:closed?) && stream.closed?
+      end
+
+      private
+
+      # Returns [String] the next block of the stream, or nil at its end, see `IOStreams::ChunkReader`.
+      #
+      # The same buffer is read into each time, since the block before it has always been read by then.
+      def next_chunk
+        @block ? __getobj__.read(BLOCK_SIZE, @block) : __getobj__.read(BLOCK_SIZE)
+      end
+
+      # Returns [true|false] whether the method takes a buffer after the length, as `IO#read(length, outbuf)` does: when
+      # it takes two arguments or more, or any number, such as the `#read` of a delegator.
+      def takes_buffer?(method)
+        parameters = method.parameters
+        parameters.any? { |kind, _name| kind == :rest } || parameters.count { |kind, _name| %i[req opt].include?(kind) } >= 2
+      end
     end
   end
 end

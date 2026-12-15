@@ -347,7 +347,8 @@ options, `sheet_name`, `auto_format` and `use_shared_strings`, are described in
 `#reader` and `#writer`, in the `:stream` mode, which is their default, supply the block with the stream closest to your
 code. Whichever compression or encryption the file uses, the stream behaves like an IO, so code that reads or writes
 it, and a library that takes an IO, such as `CSV`, keeps working when the file name changes, such as from `.gz` to
-`.bz2`.
+`.bz2`, or to the extension of a format that the application registers, see
+[Extending IOStreams](extending#the-reader-and-writer-classes).
 
 When reading, the stream responds to `#read(length = nil, outbuf = nil)`, `#readpartial`, `#gets`, `#readline`,
 `#readlines`, `#each_line` and `#eof?`:
