@@ -142,7 +142,7 @@ class StreamOutcomeTest < Minitest::Test
 
     it "raises LoadError before a local path opens its output, so that an existing file is kept" do
       script = <<~'RUBY'
-        HIDDEN = %w[bzip2/ffi symmetric-encryption zip_kit zstd-ruby].freeze
+        HIDDEN = %w[bzip2/ffi symmetric-encryption symmetric_encryption/core zip_kit zstd-ruby].freeze
 
         module Kernel
           alias_method :require_installed, :require

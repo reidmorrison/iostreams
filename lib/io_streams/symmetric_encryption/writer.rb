@@ -4,6 +4,9 @@ require "stringio"
 
 module IOStreams
   module SymmetricEncryption
+    # Encrypts `.enc` data with symmetric-encryption 4, which does not provide the format of `.enc` files itself, as
+    # version 5 does, see `IOStreams::SymmetricEncryption.writer_class`. Writing with version 4 is deprecated, see
+    # `IOStreams::SymmetricEncryption::Version4`.
     class Writer < IOStreams::Writer
       def self.option_names
         %i[compress version cipher_name header random_key random_iv]
@@ -16,10 +19,7 @@ module IOStreams
       #
       # The gem checks them as it creates its writer, so one is created on an output that is discarded.
       def self.check(compress: true, version: nil, cipher_name: nil, header: true, random_key: true, random_iv: true)
-        # Loads the gem unless its writer is defined, as `symmetric_encryption/core` defines it, rather than its module,
-        # which its version file defines alone, or each time, since `require` in another Ractor waits for the main one,
-        # see `Utils.load_soft_dependency`.
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption::Writer)
+        SymmetricEncryption.load_gem
 
         ::SymmetricEncryption::Writer.new(
           ::StringIO.new,
@@ -68,10 +68,7 @@ module IOStreams
       #     Default: true
       def self.stream(output_stream, compress: true, version: nil, cipher_name: nil, header: true, random_key: true,
                       random_iv: true, &block)
-        # Loads the gem unless its writer is defined, as `symmetric_encryption/core` defines it, rather than its module,
-        # which its version file defines alone, or each time, since `require` in another Ractor waits for the main one,
-        # see `Utils.load_soft_dependency`.
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption::Writer)
+        SymmetricEncryption.load_gem
 
         writer = ::SymmetricEncryption::Writer.new(
           output_stream,
