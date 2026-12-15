@@ -15,8 +15,8 @@ mode.
 
 IOStreams is a streaming library for Ruby that makes the format, compression, encryption and storage location of a
 file transparent to your code. Read and write files of any size, one block at a time, whether they are CSV, JSON,
-Excel or Parquet, compressed with gzip, zip, bzip2 or Zstandard, encrypted with PGP, and whether they are stored on
-local disk, AWS S3, Google Cloud Storage, an SFTP server, or a web server.
+Excel or Parquet, compressed with gzip, zip, bzip2 or Zstandard, encrypted with AES-256-GCM or PGP, and whether they
+are stored on local disk, AWS S3, Google Cloud Storage, an SFTP server, or a web server.
 
 ## Why IOStreams?
 
@@ -243,6 +243,12 @@ IOStreams.path("orders.csv").copy_from(Order.where(paid: true), mode: :hash)
 IOStreams.path("s3://my-bucket/people.csv").copy_from("people.csv")
 ~~~
 
+**Encrypt a file with a key of your own**, once a keyring is registered, see [Encryption](encryption#quick-start):
+
+~~~ruby
+IOStreams.path("people.csv.encrypted").copy_from("people.csv")
+~~~
+
 **Encrypt a file with PGP**, see [PGP](pgp):
 
 ~~~ruby
@@ -369,8 +375,8 @@ IOStreams.add_allowed_path("/var/my_app/uploads")
 | [bzip2](extensions#bzip2) | `.bz2` |
 | [Zip](extensions#zip) | `.zip` |
 | [Zstandard](extensions#zstandard) | `.zst` |
+| [AES-256-GCM](encryption), with a key of yours | `.encrypted` |
 | [PGP](pgp), with GnuPG | `.pgp`, `.gpg` |
-| [Symmetric Encryption](extensions#symmetric-encryption) | `.enc` |
 
 ## Installation
 
@@ -391,8 +397,8 @@ gems of the features that your application uses:
 | Zip | `rubyzip` to read, `zip_kit` to write |
 | Zstandard | `zstd-ruby`, or on JRuby the zstd-jni jar, see [Compression and encryption](extensions#zstandard) |
 | Excel spreadsheets | `rubyzip` to read, `zip_kit` to write |
+| [AES-256-GCM](encryption), `.encrypted` | None, apart from the gem of a keyring that needs one, such as `aws-sdk-kms` for an [AWS KMS keyring](encryption#aws-kms-keyrings) |
 | PGP | The `gpg` program of GnuPG 2.1 or later, see [PGP](pgp#installation) |
-| Symmetric Encryption | `symmetric-encryption` |
 | Parquet | `parquet`, which is not available on JRuby |
 | [Active Record queries](queries) | `activerecord` 7.2 or later, and the driver of the database: `pg`, `mysql2` or `sqlite3` |
 | The `duration` fields of a contract or schema | `activesupport`, which Rails includes |
@@ -408,16 +414,17 @@ When a gem is missing, the feature that needs it raises `LoadError`, naming the 
 * [Schemas](schemas): describing the columns of a file, and the types and properties of fields.
 * [Types and conversions](types): how each type reads and writes values, with examples, and where IOStreams differs
   from Frictionless.
-* [Compression and encryption](extensions): gzip, zip, bzip2, Zstandard, PGP and Symmetric Encryption.
+* [Compression and encryption](extensions): gzip, zip, bzip2, Zstandard, AES-256-GCM and PGP.
 * [Paths](path): local files, S3, Google Cloud Storage (experimental), SFTP and HTTP, and the operations on a path.
 * [Copying and moving](copy_files): copying files between stores, and converting them on the way.
 * [Exporting queries](queries): exporting the rows of an Active Record query to any format and store.
 * [Background jobs](background_jobs): processing a large file or query in background jobs, in parallel, or in one job that
   resumes where it stopped.
 * [Errors](errors): rescuing a missing file the same way wherever it is stored.
+* [Encryption](encryption): encrypting your own files with AES-256-GCM, and the keys that protect them.
 * [PGP](pgp): encrypting, decrypting, signing and verifying files, and managing keys.
 * [Configuration](config): roots, temp files and logging.
-* [Security](security): allowed paths, untrusted urls and credentials.
+* [Security](security): allowed paths, untrusted urls, credentials, and choosing encryption.
 * [Upgrading](upgrading): what changed in v3.0, for applications that use an earlier version.
 
 ---
@@ -511,8 +518,12 @@ decompressed:
 | File name | Streams |
 |-----------|---------|
 | `hello.zip` | Compressed with Zip |
-| `hello.gz.enc` | Compressed with gzip, then encrypted with Symmetric Encryption |
+| `hello.gz.encrypted` | Compressed with gzip, then encrypted with AES-256-GCM |
 | `hello.csv.zst.pgp` | Compressed with Zstandard, then encrypted with PGP |
+
+Reading or writing an encrypted file needs a key. For `.encrypted`, generate a key of your own and register it, as the
+[Quick start](encryption#quick-start) of Encryption shows, and for `.pgp`, create the keys of GnuPG, as
+[Create the keys](pgp#create-the-keys) in the PGP tutorial shows.
 
 ## Lines, rows and records
 
@@ -867,6 +878,7 @@ See [Copying and moving](copy_files).
 * [Paths](path): local files, S3, SFTP and HTTP, and the operations on a path.
 * [Copying and moving](copy_files): copying files between stores, and converting them on the way.
 * [Errors](errors): rescuing failures the same way wherever a file is stored.
+* [Encryption](encryption): encrypting your own files with AES-256-GCM, and the keys that protect them.
 * [PGP](pgp): encrypting, decrypting and signing files with PGP, and managing keys.
 * [Configuration](config) and [Security](security): roots, temp files, logging and allowed paths.
 
@@ -1470,8 +1482,9 @@ IOStreams.path("example.csv.gz.pgp").encrypted?
 # => true
 ~~~
 
-Compression within an encrypted file, such as PGP or Symmetric Encryption, is not reported, since only the encrypted
-data records whether it was compressed.
+Compression within an encrypted file, such as the compression that PGP applies before it encrypts, is not reported,
+since only the encrypted data records whether it was compressed. `.encrypted` does not compress, so a file to compress
+as well is named `.gz.encrypted`, whose gzip stream `#compressed?` reports.
 
 ### Option
 
@@ -1482,7 +1495,7 @@ IOStreams.path("example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase"
 ~~~
 
 An option for a stream that the file name does not include has no effect, so the same code can supply the options of
-every stream that a file might use, and read a PGP file, a Symmetric Encryption file, or a plain file, whichever the
+every stream that a file might use, and read a PGP file, an `.encrypted` file, or a plain file, whichever the
 configured path names:
 
 ~~~ruby
@@ -1517,8 +1530,8 @@ path.write("name,login\nJack Jones,jjones\n")
 path.read
 ~~~
 
-Reading ignores the options that only say how to write the file, such as the gzip compression `level`, or `compress`
-for `.enc`, whose header records whether the file was compressed. Writing ignores the options that only say how to
+Reading ignores the options that only say how to write the file, such as the gzip compression `level`, or the
+`frame_length` of `.encrypted`, whose header records it. Writing ignores the options that only say how to
 read the file, such as the PGP `passphrase`.
 
 Some options apply to both: `entry_file_name` names the file within a zip file when writing, and chooses the file to
@@ -1531,9 +1544,8 @@ options as soon as it is set, even when the file name does not include that stre
 wherever it runs, rather than only where the path, for example from configuration, includes that extension:
 
 ~~~ruby
-IOStreams.path("example.csv").option(:enc, compres: false)
-# ArgumentError: Unknown option :compres for a :enc stream.
-#   Valid options: :buffer_size, :version, :compress, :cipher_name, :header, :random_key, :random_iv.
+IOStreams.path("example.csv").option(:encrypted, frame_lenght: 4096)
+# ArgumentError: Unknown option :frame_lenght for a :encrypted stream. Valid options: :keyring, :context, :frame_length.
 ~~~
 
 ### Stream
@@ -6677,8 +6689,8 @@ and how to set the streams of a file whose name has none, is explained in
 | `.zip` | [Zip](#zip) | The `rubyzip` gem to read, and `zip_kit` to write | `entry_file_name` | `entry_file_name` |
 | `.zst` | [Zstandard](#zstandard) | The `zstd-ruby` gem, 2.0.0 or later, or on JRuby the zstd-jni jar | None | `level` |
 | `.encrypted` | [AES-256-GCM](#aes-256-gcm) | Nothing: `openssl` is part of Ruby, and JRuby uses the JDK | `keyring`, `context` | `keyring`, `context`, `frame_length` |
-| `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv` |
 | `.pgp`, `.gpg` | [PGP](#pgp) | The `gpg` program of GnuPG | `passphrase`, `signer` and more, see [Reader options](pgp#reader-options) | `recipient`, `signer` and more, see [Writer options](pgp#writer-options) |
+| `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv` |
 | `.xlsx`, `.xlsm` | [Excel spreadsheets](#excel-spreadsheets) | `rubyzip` to read, and `zip_kit` to write | None | `sheet_name`, `auto_format`, `use_shared_strings` |
 
 Only the registered extensions at the end of the name count, after its first `.`, whatever their case, so
@@ -6888,6 +6900,9 @@ end
 
 ## Encryption
 
+`.encrypted` encrypts your own files, `.pgp` exchanges files with a partner who uses PGP keys, and `.enc` reads and
+writes the files of the Symmetric Encryption gem, see [Choosing encryption](encryption#choosing-encryption).
+
 ### AES-256-GCM
 
 `.encrypted` encrypts with AES-256-GCM, in frames that are each authenticated, with a new random data key for every
@@ -6906,12 +6921,31 @@ IOStreams.path("example.csv.encrypted").read
 
 See [Encryption](encryption) for generating a key, keyrings, rotating keys, the encryption context, and every option.
 
-### Symmetric Encryption
+### PGP
+
+`.pgp` and `.gpg` files are encrypted, decrypted, signed and verified with the `gpg` program of GnuPG, which must be
+installed wherever they are read or written. Writing needs the recipient to encrypt the file for, and reading the
+passphrase of the recipient's private key:
+
+~~~ruby
+IOStreams.path("example.csv.pgp").option(:pgp, recipient: "receiver@example.org").write("name,login\nJack Jones,jjones\n")
+
+IOStreams.path("example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase").read
+# => "name,login\nJack Jones,jjones\n"
+~~~
+
+See [PGP Encryption](pgp) for creating and importing keys, signing and verifying files, and every option.
+
+### Symmetric Encryption files {#symmetric-encryption}
 
 `.enc` encrypts with the [Symmetric Encryption](https://encryption.reidmorrison.com/) gem, `symmetric-encryption`,
 using the ciphers that the application configures for it, such as in `config/symmetric-encryption.yml` in a Rails
 application. When no cipher is configured, reading raises `SymmetricEncryption::ConfigError`, and so does writing,
 before the file is opened.
+
+`.enc` files are read and written as they always have been. A file that Symmetric Encryption 4.6.0, its released
+version, writes is not authenticated, see [Choosing encryption](security#choosing-encryption). To write `.encrypted`
+files instead, with your Symmetric Encryption keys or new ones, see [Moving from `.enc`](encryption#moving-from-enc).
 
 By default each file is compressed with gzip, and then encrypted with a random key and IV of its own. The header at
 the start of the file holds them, the key encrypted with the configured cipher, and records whether the data is
@@ -6945,21 +6979,6 @@ Reading a file whose header names a version of the cipher that is not configured
 such as data that is damaged, cut short, or encrypted with another key, raises `OpenSSL::Cipher::CipherError`, tagged
 as `IOStreams::Errors::Corrupt`, and so does an empty file, which the writer never writes, since encrypting no data
 still writes the header, or a block of padding. See [Errors](errors#what-each-stream-raises).
-
-### PGP
-
-`.pgp` and `.gpg` files are encrypted, decrypted, signed and verified with the `gpg` program of GnuPG, which must be
-installed wherever they are read or written. Writing needs the recipient to encrypt the file for, and reading the
-passphrase of the recipient's private key:
-
-~~~ruby
-IOStreams.path("example.csv.pgp").option(:pgp, recipient: "receiver@example.org").write("name,login\nJack Jones,jjones\n")
-
-IOStreams.path("example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase").read
-# => "name,login\nJack Jones,jjones\n"
-~~~
-
-See [PGP Encryption](pgp) for creating and importing keys, signing and verifying files, and every option.
 
 ## Excel spreadsheets
 
@@ -7105,11 +7124,12 @@ source.copy_to("s3://my-bucket/imports/orders.csv")
 ~~~
 
 When a file name has no extensions to say how it is stored, set its streams with `#stream`. Here `CUSTOMER_DATA` was
-encrypted with Symmetric Encryption, and is encrypted for `receiver@example.org` with PGP instead:
+encrypted with Symmetric Encryption, and is encrypted as `.encrypted` instead, with the keyring registered as
+`:default`, see [Moving from `.enc`](encryption#moving-from-enc):
 
 ~~~ruby
 input = IOStreams.path("CUSTOMER_DATA").stream(:enc)
-IOStreams.path("xyz.csv.pgp").option(:pgp, recipient: "receiver@example.org").copy_from(input)
+IOStreams.path("customer_data.csv.encrypted").copy_from(input)
 ~~~
 
 A copy without a mode returns the number of bytes copied, as written to the target before its streams.
@@ -10945,7 +10965,7 @@ supplied in a `StringIO`.
 
 | Format | Reading | Writing | Why |
 | --- | --- | --- | --- |
-| `.gz`, `.gzip`, `.bz2`, `.zst`, `.enc` | No temp file | No temp file | Streamed |
+| `.gz`, `.gzip`, `.bz2`, `.zst`, `.encrypted`, `.enc` | No temp file | No temp file | Streamed |
 | `.zip` | No temp file for a local file, otherwise a temp file holding the zip file | No temp file | A zip file lists its contents at its end, so reading one needs the whole file. Writing streams the zip file |
 | `.xlsx`, `.xlsm` | When it is not a local file, a temp file holding the spreadsheet, and in the `:line` mode, or a copy without a mode, a temp file holding the rows as CSV | No temp file | A spreadsheet is a zip file, which lists its parts at its end, so reading one needs the whole file. IOStreams reads its rows from the file and returns them to a block, which its rows and records read as they are, while its lines are converted into CSV for the application to read. Writing streams the spreadsheet with `zip_kit` |
 | `.pgp`, `.gpg` | No temp file. With `verify_first: true`, a temp file holding the decrypted data | No temp file | `gpg` reads a local file itself, and any other stream through its stdin, and writes through its stdout |
@@ -10972,6 +10992,7 @@ For example:
 | `s3://bucket/data.csv`, `s3://bucket/data.csv.pgp` | None | None |
 | `s3://bucket/data.csv.zip` | 1: the zip file | None |
 | `s3://bucket/data.xlsx` | Rows and records: 1, the spreadsheet. Lines: 2, the spreadsheet, and the rows as CSV | None |
+| `data.xlsx.encrypted`, `s3://bucket/data.xlsx.encrypted` | Rows and records: 1, the decrypted spreadsheet. Lines: 2, the decrypted spreadsheet, and the rows as CSV | None |
 | `sftp://example.org/data.csv.zip.pgp` | 2: the download, and the decrypted zip file | 1: the upload |
 | `IOStreams.stream(StringIO.new(data)).stream(:pgp)` | None | None |
 | `IOStreams.stream(StringIO.new(data)).stream(:zip)` | 1: the zip file | None |
@@ -10994,8 +11015,9 @@ Notes:
 * An SFTP `IdentityKey` or `HostKey`, and a PGP `import_and_trust_key` when writing, are written into small temp
   files, since `sftp` and `gpg` read them from files.
 * Only the current user can read a temp file, and it is deleted when the block returns or raises. A temp file can
-  hold decrypted data, such as the zip file within a `.zip.pgp` file, or the contents of a PGP file read with
-  `verify_first: true`, so keep `temp_dir` on storage that is protected as well as the data.
+  hold decrypted data, such as the zip file within a `.zip.pgp` file, the spreadsheet within a `.xlsx.encrypted` file,
+  or the contents of a PGP file read with `verify_first: true`, so keep `temp_dir` on storage that is protected as well
+  as the data.
 
 ### temp_file
 
@@ -11309,6 +11331,32 @@ with `SET LOCAL` within a transaction, or for every connection in a checkout cal
 into the query as a condition, or read the relation in batches, which run on the connection of the caller. See
 [Session state, tenants and row security](queries#session-state).
 
+## Choosing encryption
+
+IOStreams encrypts a file in one of three ways, which its file name chooses:
+
+| You need to | Use |
+|-------------|-----|
+| Encrypt your own files, with keys in KMS or a secrets store | [`.encrypted`](encryption) |
+| Exchange files with a partner who uses PGP keys | [`.pgp`](pgp) |
+| Read files written by Symmetric Encryption | [`.enc`](extensions#symmetric-encryption) |
+
+See [Choosing encryption](encryption#choosing-encryption) on the Encryption page for which one suits a file. They
+differ in what they detect when a file was changed:
+
+* **`.encrypted`** authenticates each frame of the file before it hands on the frame's plaintext, so a frame that was
+  changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
+  changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
+* **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
+* **`.enc` has no integrity check of its own.** Symmetric Encryption 4.6.0, the released version of the gem, encrypts
+  a file with no MAC, using AES-256-CBC by default, so a change to the file is caught only when it happens to break
+  the gzip compression of the data or the padding of the cipher, neither of which is meant to detect a deliberate
+  change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
+  released, Symmetric Encryption 5.0.0, which authenticates a file that it encrypts with an authenticated cipher, such
+  as AES-256-GCM.
+
+For how each one holds up against a future quantum computer, see [Post-quantum readiness](#post-quantum-readiness).
+
 ## PGP
 
 * **Verify a file before processing it.** IOStreams passes the decrypted data of a PGP file to your block as gpg
@@ -11357,16 +11405,29 @@ data that must stay secret for years needs protection that holds up against such
     `#delete`, use the `net-sftp` gem, whose `net-ssh` offers one, `mlkem768x25519-sha256`, from version 8.3.0, with
     OpenSSL 3.5 or later and version 4.1 or later of the `openssl` gem, or with the `net-ssh-ext` gem. On JRuby they
     use a classical key exchange.
-* **Encrypt the file itself** where the connection cannot be relied on: a PGP file whose every recipient has a
-  post-quantum key stays protected however it travels, and wherever it is stored.
+* **Encrypt the file itself** where the connection cannot be relied on: an `.encrypted` file whose keyrings never
+  send its data key over a network, such as a raw AES keyring, or a PGP file whose every recipient has a post-quantum
+  key, stays protected however it travels, and wherever it is stored. An AWS KMS keyring sends the data key to KMS over
+  TLS, so it is only as safe as that connection, see
+  [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
 
 ## Temp files
 
 A few formats can only be read from a local file, such as a zip file or a spreadsheet, so IOStreams copies one that is
 stored elsewhere, or within another stream, such as `data.csv.zip.pgp`, into a temp file first. That temp file can hold
-data that was decrypted. Temp files are created in `IOStreams.temp_dir`, so that only the current user can read them,
-and are deleted as soon as they have been read or written. To keep them off a shared disk, set `IOStreams.temp_dir` to
-a private or encrypted volume. See [When temp files are used](config#when-temp-files-are-used).
+data that was decrypted. For example, reading the records of `s3://my-bucket/data.xlsx.encrypted` decrypts the
+spreadsheet as it is downloaded, and copies the decrypted spreadsheet into a temp file to read it, so the spreadsheet
+is on the local disk, unencrypted, while it is read, although the file on S3 is encrypted:
+
+~~~ruby
+IOStreams.path("s3://my-bucket/data.xlsx.encrypted").each(:hash) do |record|
+  p record
+end
+~~~
+
+Temp files are created in `IOStreams.temp_dir`, so that only the current user can read them, and are deleted as soon
+as they have been read or written. To keep them off a shared disk, set `IOStreams.temp_dir` to a private or encrypted
+volume. See [When temp files are used](config#when-temp-files-are-used).
 
 ---
 

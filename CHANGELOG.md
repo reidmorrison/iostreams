@@ -16,6 +16,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - **A file name whose last extension is `.encrypted`, such as `people.csv.encrypted`, or whose `.encrypted` is followed only by the extensions of other streams, such as `backup.encrypted.gz`, is now decrypted and encrypted**, as an `.encrypted` file, see Added above. v3.0 read and wrote such a file without decrypting or encrypting it, so reading or copying one, such as a file that the AWS Encryption CLI encrypted, which it names `.encrypted` by default, now raises `ArgumentError` until a keyring is registered, or `MissingKey` without the keyring of its key. To keep handling such files as before, set their other streams with `#stream`, such as `stream(:gz)` for `backup.encrypted.gz`, or, for a name that ends in `.encrypted`, read and write them as they are stored with `#raw`, or copy them with `convert: false`. A name such as `data.encrypted.csv`, whose `.encrypted` is followed by a format rather than a stream, is read as before. See [Upgrading to v3.1](https://iostreams.reidmorrison.com/upgrading#upgrading-to-v31).
 
+### Security
+
+- Documented, in [Choosing encryption](https://iostreams.reidmorrison.com/security#choosing-encryption), that a `.enc` file that symmetric-encryption 4.6.0, its released version, writes is not authenticated: it is encrypted with no MAC, with AES-256-CBC by default, so a change to it can go undetected. The documentation recommends `.encrypted` for new files. `.enc` keeps working as before, and is now documented under [Symmetric Encryption files](https://iostreams.reidmorrison.com/extensions#symmetric-encryption) on the Compression and Encryption page only, after `.encrypted` and `.pgp`.
+
 ## [3.0.0] - 2026-12-12
 
 ### Breaking

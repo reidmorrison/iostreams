@@ -24,8 +24,8 @@ and how to set the streams of a file whose name has none, is explained in
 | `.zip` | [Zip](#zip) | The `rubyzip` gem to read, and `zip_kit` to write | `entry_file_name` | `entry_file_name` |
 | `.zst` | [Zstandard](#zstandard) | The `zstd-ruby` gem, 2.0.0 or later, or on JRuby the zstd-jni jar | None | `level` |
 | `.encrypted` | [AES-256-GCM](#aes-256-gcm) | Nothing: `openssl` is part of Ruby, and JRuby uses the JDK | `keyring`, `context` | `keyring`, `context`, `frame_length` |
-| `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv` |
 | `.pgp`, `.gpg` | [PGP](#pgp) | The `gpg` program of GnuPG | `passphrase`, `signer` and more, see [Reader options](pgp#reader-options) | `recipient`, `signer` and more, see [Writer options](pgp#writer-options) |
+| `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv` |
 | `.xlsx`, `.xlsm` | [Excel spreadsheets](#excel-spreadsheets) | `rubyzip` to read, and `zip_kit` to write | None | `sheet_name`, `auto_format`, `use_shared_strings` |
 
 Only the registered extensions at the end of the name count, after its first `.`, whatever their case, so
@@ -235,6 +235,9 @@ end
 
 ## Encryption
 
+`.encrypted` encrypts your own files, `.pgp` exchanges files with a partner who uses PGP keys, and `.enc` reads and
+writes the files of the Symmetric Encryption gem, see [Choosing encryption](encryption#choosing-encryption).
+
 ### AES-256-GCM
 
 `.encrypted` encrypts with AES-256-GCM, in frames that are each authenticated, with a new random data key for every
@@ -253,12 +256,31 @@ IOStreams.path("example.csv.encrypted").read
 
 See [Encryption](encryption) for generating a key, keyrings, rotating keys, the encryption context, and every option.
 
-### Symmetric Encryption
+### PGP
+
+`.pgp` and `.gpg` files are encrypted, decrypted, signed and verified with the `gpg` program of GnuPG, which must be
+installed wherever they are read or written. Writing needs the recipient to encrypt the file for, and reading the
+passphrase of the recipient's private key:
+
+~~~ruby
+IOStreams.path("example.csv.pgp").option(:pgp, recipient: "receiver@example.org").write("name,login\nJack Jones,jjones\n")
+
+IOStreams.path("example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase").read
+# => "name,login\nJack Jones,jjones\n"
+~~~
+
+See [PGP Encryption](pgp) for creating and importing keys, signing and verifying files, and every option.
+
+### Symmetric Encryption files {#symmetric-encryption}
 
 `.enc` encrypts with the [Symmetric Encryption](https://encryption.reidmorrison.com/) gem, `symmetric-encryption`,
 using the ciphers that the application configures for it, such as in `config/symmetric-encryption.yml` in a Rails
 application. When no cipher is configured, reading raises `SymmetricEncryption::ConfigError`, and so does writing,
 before the file is opened.
+
+`.enc` files are read and written as they always have been. A file that Symmetric Encryption 4.6.0, its released
+version, writes is not authenticated, see [Choosing encryption](security#choosing-encryption). To write `.encrypted`
+files instead, with your Symmetric Encryption keys or new ones, see [Moving from `.enc`](encryption#moving-from-enc).
 
 By default each file is compressed with gzip, and then encrypted with a random key and IV of its own. The header at
 the start of the file holds them, the key encrypted with the configured cipher, and records whether the data is
@@ -292,21 +314,6 @@ Reading a file whose header names a version of the cipher that is not configured
 such as data that is damaged, cut short, or encrypted with another key, raises `OpenSSL::Cipher::CipherError`, tagged
 as `IOStreams::Errors::Corrupt`, and so does an empty file, which the writer never writes, since encrypting no data
 still writes the header, or a block of padding. See [Errors](errors#what-each-stream-raises).
-
-### PGP
-
-`.pgp` and `.gpg` files are encrypted, decrypted, signed and verified with the `gpg` program of GnuPG, which must be
-installed wherever they are read or written. Writing needs the recipient to encrypt the file for, and reading the
-passphrase of the recipient's private key:
-
-~~~ruby
-IOStreams.path("example.csv.pgp").option(:pgp, recipient: "receiver@example.org").write("name,login\nJack Jones,jjones\n")
-
-IOStreams.path("example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase").read
-# => "name,login\nJack Jones,jjones\n"
-~~~
-
-See [PGP Encryption](pgp) for creating and importing keys, signing and verifying files, and every option.
 
 ## Excel spreadsheets
 

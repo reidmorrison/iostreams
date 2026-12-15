@@ -10,8 +10,8 @@ heading: What is IOStreams?
 
 IOStreams is a streaming library for Ruby that makes the format, compression, encryption and storage location of a
 file transparent to your code. Read and write files of any size, one block at a time, whether they are CSV, JSON,
-Excel or Parquet, compressed with gzip, zip, bzip2 or Zstandard, encrypted with PGP, and whether they are stored on
-local disk, AWS S3, Google Cloud Storage, an SFTP server, or a web server.
+Excel or Parquet, compressed with gzip, zip, bzip2 or Zstandard, encrypted with AES-256-GCM or PGP, and whether they
+are stored on local disk, AWS S3, Google Cloud Storage, an SFTP server, or a web server.
 
 ## Why IOStreams?
 
@@ -238,6 +238,12 @@ IOStreams.path("orders.csv").copy_from(Order.where(paid: true), mode: :hash)
 IOStreams.path("s3://my-bucket/people.csv").copy_from("people.csv")
 ~~~
 
+**Encrypt a file with a key of your own**, once a keyring is registered, see [Encryption](encryption#quick-start):
+
+~~~ruby
+IOStreams.path("people.csv.encrypted").copy_from("people.csv")
+~~~
+
 **Encrypt a file with PGP**, see [PGP](pgp):
 
 ~~~ruby
@@ -364,8 +370,8 @@ IOStreams.add_allowed_path("/var/my_app/uploads")
 | [bzip2](extensions#bzip2) | `.bz2` |
 | [Zip](extensions#zip) | `.zip` |
 | [Zstandard](extensions#zstandard) | `.zst` |
+| [AES-256-GCM](encryption), with a key of yours | `.encrypted` |
 | [PGP](pgp), with GnuPG | `.pgp`, `.gpg` |
-| [Symmetric Encryption](extensions#symmetric-encryption) | `.enc` |
 
 ## Installation
 
@@ -386,8 +392,8 @@ gems of the features that your application uses:
 | Zip | `rubyzip` to read, `zip_kit` to write |
 | Zstandard | `zstd-ruby`, or on JRuby the zstd-jni jar, see [Compression and encryption](extensions#zstandard) |
 | Excel spreadsheets | `rubyzip` to read, `zip_kit` to write |
+| [AES-256-GCM](encryption), `.encrypted` | None, apart from the gem of a keyring that needs one, such as `aws-sdk-kms` for an [AWS KMS keyring](encryption#aws-kms-keyrings) |
 | PGP | The `gpg` program of GnuPG 2.1 or later, see [PGP](pgp#installation) |
-| Symmetric Encryption | `symmetric-encryption` |
 | Parquet | `parquet`, which is not available on JRuby |
 | [Active Record queries](queries) | `activerecord` 7.2 or later, and the driver of the database: `pg`, `mysql2` or `sqlite3` |
 | The `duration` fields of a contract or schema | `activesupport`, which Rails includes |
@@ -403,14 +409,15 @@ When a gem is missing, the feature that needs it raises `LoadError`, naming the 
 * [Schemas](schemas): describing the columns of a file, and the types and properties of fields.
 * [Types and conversions](types): how each type reads and writes values, with examples, and where IOStreams differs
   from Frictionless.
-* [Compression and encryption](extensions): gzip, zip, bzip2, Zstandard, PGP and Symmetric Encryption.
+* [Compression and encryption](extensions): gzip, zip, bzip2, Zstandard, AES-256-GCM and PGP.
 * [Paths](path): local files, S3, Google Cloud Storage (experimental), SFTP and HTTP, and the operations on a path.
 * [Copying and moving](copy_files): copying files between stores, and converting them on the way.
 * [Exporting queries](queries): exporting the rows of an Active Record query to any format and store.
 * [Background jobs](background_jobs): processing a large file or query in background jobs, in parallel, or in one job that
   resumes where it stopped.
 * [Errors](errors): rescuing a missing file the same way wherever it is stored.
+* [Encryption](encryption): encrypting your own files with AES-256-GCM, and the keys that protect them.
 * [PGP](pgp): encrypting, decrypting, signing and verifying files, and managing keys.
 * [Configuration](config): roots, temp files and logging.
-* [Security](security): allowed paths, untrusted urls and credentials.
+* [Security](security): allowed paths, untrusted urls, credentials, and choosing encryption.
 * [Upgrading](upgrading): what changed in v3.0, for applications that use an earlier version.

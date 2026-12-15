@@ -99,8 +99,12 @@ decompressed:
 | File name | Streams |
 |-----------|---------|
 | `hello.zip` | Compressed with Zip |
-| `hello.gz.enc` | Compressed with gzip, then encrypted with Symmetric Encryption |
+| `hello.gz.encrypted` | Compressed with gzip, then encrypted with AES-256-GCM |
 | `hello.csv.zst.pgp` | Compressed with Zstandard, then encrypted with PGP |
+
+Reading or writing an encrypted file needs a key. For `.encrypted`, generate a key of your own and register it, as the
+[Quick start](encryption#quick-start) of Encryption shows, and for `.pgp`, create the keys of GnuPG, as
+[Create the keys](pgp#create-the-keys) in the PGP tutorial shows.
 
 ## Lines, rows and records
 
@@ -455,5 +459,6 @@ See [Copying and moving](copy_files).
 * [Paths](path): local files, S3, SFTP and HTTP, and the operations on a path.
 * [Copying and moving](copy_files): copying files between stores, and converting them on the way.
 * [Errors](errors): rescuing failures the same way wherever a file is stored.
+* [Encryption](encryption): encrypting your own files with AES-256-GCM, and the keys that protect them.
 * [PGP](pgp): encrypting, decrypting and signing files with PGP, and managing keys.
 * [Configuration](config) and [Security](security): roots, temp files, logging and allowed paths.

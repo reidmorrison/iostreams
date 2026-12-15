@@ -608,8 +608,9 @@ IOStreams.path("example.csv.gz.pgp").encrypted?
 # => true
 ~~~
 
-Compression within an encrypted file, such as PGP or Symmetric Encryption, is not reported, since only the encrypted
-data records whether it was compressed.
+Compression within an encrypted file, such as the compression that PGP applies before it encrypts, is not reported,
+since only the encrypted data records whether it was compressed. `.encrypted` does not compress, so a file to compress
+as well is named `.gz.encrypted`, whose gzip stream `#compressed?` reports.
 
 ### Option
 
@@ -620,7 +621,7 @@ IOStreams.path("example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase"
 ~~~
 
 An option for a stream that the file name does not include has no effect, so the same code can supply the options of
-every stream that a file might use, and read a PGP file, a Symmetric Encryption file, or a plain file, whichever the
+every stream that a file might use, and read a PGP file, an `.encrypted` file, or a plain file, whichever the
 configured path names:
 
 ~~~ruby
@@ -655,8 +656,8 @@ path.write("name,login\nJack Jones,jjones\n")
 path.read
 ~~~
 
-Reading ignores the options that only say how to write the file, such as the gzip compression `level`, or `compress`
-for `.enc`, whose header records whether the file was compressed. Writing ignores the options that only say how to
+Reading ignores the options that only say how to write the file, such as the gzip compression `level`, or the
+`frame_length` of `.encrypted`, whose header records it. Writing ignores the options that only say how to
 read the file, such as the PGP `passphrase`.
 
 Some options apply to both: `entry_file_name` names the file within a zip file when writing, and chooses the file to
@@ -669,9 +670,8 @@ options as soon as it is set, even when the file name does not include that stre
 wherever it runs, rather than only where the path, for example from configuration, includes that extension:
 
 ~~~ruby
-IOStreams.path("example.csv").option(:enc, compres: false)
-# ArgumentError: Unknown option :compres for a :enc stream.
-#   Valid options: :buffer_size, :version, :compress, :cipher_name, :header, :random_key, :random_iv.
+IOStreams.path("example.csv").option(:encrypted, frame_lenght: 4096)
+# ArgumentError: Unknown option :frame_lenght for a :encrypted stream. Valid options: :keyring, :context, :frame_length.
 ~~~
 
 ### Stream

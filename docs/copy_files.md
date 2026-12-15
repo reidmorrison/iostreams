@@ -44,11 +44,12 @@ source.copy_to("s3://my-bucket/imports/orders.csv")
 ~~~
 
 When a file name has no extensions to say how it is stored, set its streams with `#stream`. Here `CUSTOMER_DATA` was
-encrypted with Symmetric Encryption, and is encrypted for `receiver@example.org` with PGP instead:
+encrypted with Symmetric Encryption, and is encrypted as `.encrypted` instead, with the keyring registered as
+`:default`, see [Moving from `.enc`](encryption#moving-from-enc):
 
 ~~~ruby
 input = IOStreams.path("CUSTOMER_DATA").stream(:enc)
-IOStreams.path("xyz.csv.pgp").option(:pgp, recipient: "receiver@example.org").copy_from(input)
+IOStreams.path("customer_data.csv.encrypted").copy_from(input)
 ~~~
 
 A copy without a mode returns the number of bytes copied, as written to the target before its streams.

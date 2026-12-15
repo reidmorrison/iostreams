@@ -148,7 +148,7 @@ supplied in a `StringIO`.
 
 | Format | Reading | Writing | Why |
 | --- | --- | --- | --- |
-| `.gz`, `.gzip`, `.bz2`, `.zst`, `.enc` | No temp file | No temp file | Streamed |
+| `.gz`, `.gzip`, `.bz2`, `.zst`, `.encrypted`, `.enc` | No temp file | No temp file | Streamed |
 | `.zip` | No temp file for a local file, otherwise a temp file holding the zip file | No temp file | A zip file lists its contents at its end, so reading one needs the whole file. Writing streams the zip file |
 | `.xlsx`, `.xlsm` | When it is not a local file, a temp file holding the spreadsheet, and in the `:line` mode, or a copy without a mode, a temp file holding the rows as CSV | No temp file | A spreadsheet is a zip file, which lists its parts at its end, so reading one needs the whole file. IOStreams reads its rows from the file and returns them to a block, which its rows and records read as they are, while its lines are converted into CSV for the application to read. Writing streams the spreadsheet with `zip_kit` |
 | `.pgp`, `.gpg` | No temp file. With `verify_first: true`, a temp file holding the decrypted data | No temp file | `gpg` reads a local file itself, and any other stream through its stdin, and writes through its stdout |
@@ -175,6 +175,7 @@ For example:
 | `s3://bucket/data.csv`, `s3://bucket/data.csv.pgp` | None | None |
 | `s3://bucket/data.csv.zip` | 1: the zip file | None |
 | `s3://bucket/data.xlsx` | Rows and records: 1, the spreadsheet. Lines: 2, the spreadsheet, and the rows as CSV | None |
+| `data.xlsx.encrypted`, `s3://bucket/data.xlsx.encrypted` | Rows and records: 1, the decrypted spreadsheet. Lines: 2, the decrypted spreadsheet, and the rows as CSV | None |
 | `sftp://example.org/data.csv.zip.pgp` | 2: the download, and the decrypted zip file | 1: the upload |
 | `IOStreams.stream(StringIO.new(data)).stream(:pgp)` | None | None |
 | `IOStreams.stream(StringIO.new(data)).stream(:zip)` | 1: the zip file | None |
@@ -197,8 +198,9 @@ Notes:
 * An SFTP `IdentityKey` or `HostKey`, and a PGP `import_and_trust_key` when writing, are written into small temp
   files, since `sftp` and `gpg` read them from files.
 * Only the current user can read a temp file, and it is deleted when the block returns or raises. A temp file can
-  hold decrypted data, such as the zip file within a `.zip.pgp` file, or the contents of a PGP file read with
-  `verify_first: true`, so keep `temp_dir` on storage that is protected as well as the data.
+  hold decrypted data, such as the zip file within a `.zip.pgp` file, the spreadsheet within a `.xlsx.encrypted` file,
+  or the contents of a PGP file read with `verify_first: true`, so keep `temp_dir` on storage that is protected as well
+  as the data.
 
 ### temp_file
 

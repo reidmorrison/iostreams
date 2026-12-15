@@ -3,7 +3,8 @@ layout: default
 title: Security
 description: >-
   Restricting the files that IOStreams can access, keeping credentials out of logs,
-  untrusted urls, uploaded files, processing PGP files safely, and protecting data from future quantum computers.
+  untrusted urls, uploaded files, choosing encryption, processing PGP files safely, and protecting data from future
+  quantum computers.
 ---
 
 **Contents**
@@ -261,6 +262,32 @@ with `SET LOCAL` within a transaction, or for every connection in a checkout cal
 into the query as a condition, or read the relation in batches, which run on the connection of the caller. See
 [Session state, tenants and row security](queries#session-state).
 
+## Choosing encryption
+
+IOStreams encrypts a file in one of three ways, which its file name chooses:
+
+| You need to | Use |
+|-------------|-----|
+| Encrypt your own files, with keys in KMS or a secrets store | [`.encrypted`](encryption) |
+| Exchange files with a partner who uses PGP keys | [`.pgp`](pgp) |
+| Read files written by Symmetric Encryption | [`.enc`](extensions#symmetric-encryption) |
+
+See [Choosing encryption](encryption#choosing-encryption) on the Encryption page for which one suits a file. They
+differ in what they detect when a file was changed:
+
+* **`.encrypted`** authenticates each frame of the file before it hands on the frame's plaintext, so a frame that was
+  changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
+  changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
+* **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
+* **`.enc` has no integrity check of its own.** Symmetric Encryption 4.6.0, the released version of the gem, encrypts
+  a file with no MAC, using AES-256-CBC by default, so a change to the file is caught only when it happens to break
+  the gzip compression of the data or the padding of the cipher, neither of which is meant to detect a deliberate
+  change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
+  released, Symmetric Encryption 5.0.0, which authenticates a file that it encrypts with an authenticated cipher, such
+  as AES-256-GCM.
+
+For how each one holds up against a future quantum computer, see [Post-quantum readiness](#post-quantum-readiness).
+
 ## PGP
 
 * **Verify a file before processing it.** IOStreams passes the decrypted data of a PGP file to your block as gpg
@@ -309,13 +336,26 @@ data that must stay secret for years needs protection that holds up against such
     `#delete`, use the `net-sftp` gem, whose `net-ssh` offers one, `mlkem768x25519-sha256`, from version 8.3.0, with
     OpenSSL 3.5 or later and version 4.1 or later of the `openssl` gem, or with the `net-ssh-ext` gem. On JRuby they
     use a classical key exchange.
-* **Encrypt the file itself** where the connection cannot be relied on: a PGP file whose every recipient has a
-  post-quantum key stays protected however it travels, and wherever it is stored.
+* **Encrypt the file itself** where the connection cannot be relied on: an `.encrypted` file whose keyrings never
+  send its data key over a network, such as a raw AES keyring, or a PGP file whose every recipient has a post-quantum
+  key, stays protected however it travels, and wherever it is stored. An AWS KMS keyring sends the data key to KMS over
+  TLS, so it is only as safe as that connection, see
+  [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
 
 ## Temp files
 
 A few formats can only be read from a local file, such as a zip file or a spreadsheet, so IOStreams copies one that is
 stored elsewhere, or within another stream, such as `data.csv.zip.pgp`, into a temp file first. That temp file can hold
-data that was decrypted. Temp files are created in `IOStreams.temp_dir`, so that only the current user can read them,
-and are deleted as soon as they have been read or written. To keep them off a shared disk, set `IOStreams.temp_dir` to
-a private or encrypted volume. See [When temp files are used](config#when-temp-files-are-used).
+data that was decrypted. For example, reading the records of `s3://my-bucket/data.xlsx.encrypted` decrypts the
+spreadsheet as it is downloaded, and copies the decrypted spreadsheet into a temp file to read it, so the spreadsheet
+is on the local disk, unencrypted, while it is read, although the file on S3 is encrypted:
+
+~~~ruby
+IOStreams.path("s3://my-bucket/data.xlsx.encrypted").each(:hash) do |record|
+  p record
+end
+~~~
+
+Temp files are created in `IOStreams.temp_dir`, so that only the current user can read them, and are deleted as soon
+as they have been read or written. To keep them off a shared disk, set `IOStreams.temp_dir` to a private or encrypted
+volume. See [When temp files are used](config#when-temp-files-are-used).
