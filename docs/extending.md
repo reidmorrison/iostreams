@@ -92,13 +92,24 @@ module MyXz
     end
 
     # Yields an object that responds to #write, compressing the data written to it into the output stream.
+    # Returns the result of the block.
     def self.stream(output_stream, level: 6)
       check(level: level)
       compressor = MyXzLibrary::Compressor.new(output_stream, level: level)
-      result     = yield(compressor)
-      # Ends the compressed data without closing the output stream, which belongs to the caller.
-      compressor.finish
-      result
+      # A killed thread raises nothing, and runs its ensure blocks with the status "aborting". One that was already
+      # aborting when the block began, such as in an ensure block of its own, cannot be killed again.
+      aborting   = Thread.current.status == "aborting"
+      failed     = false
+      begin
+        yield(compressor)
+      rescue Exception # any exception, not only a StandardError, leaves the output incomplete
+        failed = true
+        raise
+      ensure
+        killed = !aborting && Thread.current.status == "aborting"
+        # Ends the compressed data without closing the output stream, which belongs to the caller.
+        compressor.finish unless failed || killed
+      end
     end
   end
 end
@@ -117,8 +128,11 @@ Each class follows these rules:
   `secret`, `token`, `passphrase`, `credential`, `auth`, `apikey` or `privatekey`, is replaced too.
 * **Never close the IO supplied to `.stream`.** Whoever opens an IO closes it, so end a wrapper that would close the IO
   beneath it without closing it, such as `Zlib::GzipWriter#finish` rather than `#close`.
-* **Keep what was written when the block leaves early,** such as with `break`, by finishing the output, as above, and do
-  not finish it when the block raises, so that the output is not mistaken for a complete file.
+* **Keep what was written when the block leaves early,** such as with `break` or `return`, by finishing the output, and
+  do not finish it when the block raises or its thread is killed, so that the output is not mistaken for a complete
+  file. Finish it in an `ensure`, as above, since `break` and `return` leave the block without running the code after
+  `yield`, and tell that the block raised by rescuing what it raises, since `$!` can hold an exception that the caller
+  is handling.
 * **Check the options of the writer with `self.check`,** which takes the same keyword arguments as `.stream`, for a
   value that cannot be written, a required option that is missing, or a gem that is not installed.
 
