@@ -278,9 +278,10 @@ using the ciphers that the application configures for it, such as in `config/sym
 application. When no cipher is configured, reading raises `SymmetricEncryption::ConfigError`, and so does writing,
 before the file is opened.
 
-`.enc` files are read and written as they always have been. A file that a released version of Symmetric Encryption
-writes, up to 4.6.0, the latest, is not authenticated, see [Choosing encryption](security#choosing-encryption). To
-write `.encrypted` files instead, with your Symmetric Encryption keys or new ones, see
+`.enc` files are read and written as they always have been. A file that Symmetric Encryption 4 writes, up to 4.6.0,
+is not authenticated, and one that 5.0.0 writes is authenticated only when it is encrypted with an authenticated
+cipher, such as AES-256-GCM, see [Choosing encryption](security#choosing-encryption). To write `.encrypted` files
+instead, with your Symmetric Encryption keys or new ones, see
 [Moving from `.enc`](encryption#moving-from-enc).
 
 From version 5, the `symmetric-encryption` gem reads and writes `.enc` files itself, and IOStreams hands them to it

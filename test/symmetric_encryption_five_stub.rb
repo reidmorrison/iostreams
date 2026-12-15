@@ -3,14 +3,29 @@
 require "iostreams"
 
 # A stand-in for the format of `.enc` files that symmetric-encryption 5 provides, `SymmetricEncryption::IOStreams`, which
-# the tests of symmetric-encryption 5 set as that constant while they run, see test/symmetric_encryption_test.rb, since
-# the Gemfile installs 4.6 until 5 is released. Its writer writes a line that names the options that it was given, and then the data with ROT13, and its
+# the tests of symmetric-encryption 5 set as that constant while they run, see .install and
+# test/symmetric_encryption_test.rb, since the Gemfile installs 4.6 until 5 is released. Its writer writes a line that names the options that it was given, and then the data with ROT13, and its
 # reader reads it back, so that a test can tell that the format read and wrote a file, and with which options. Its
 # reader yields a stream with only `#read`, and its writer one with only `#write`, as a format need only yield, or
 # without compression one with #write and #<<.
 module SymmetricEncryptionFiveStub
   def self.rot13(data)
     data.tr("A-Za-z", "N-ZA-Mn-za-m")
+  end
+
+  # Sets this stub as `SymmetricEncryption::IOStreams`, in place of the format of the installed gem, when it provides
+  # one, as version 5 does, which .uninstall restores.
+  def self.install
+    @replaced = (::SymmetricEncryption.const_get(:IOStreams, false) if ::SymmetricEncryption.const_defined?(:IOStreams, false))
+    ::SymmetricEncryption.send(:remove_const, :IOStreams) if @replaced
+    ::SymmetricEncryption.const_set(:IOStreams, self)
+  end
+
+  # Removes this stub, see .install.
+  def self.uninstall
+    ::SymmetricEncryption.send(:remove_const, :IOStreams)
+    ::SymmetricEncryption.const_set(:IOStreams, @replaced) if @replaced
+    @replaced = nil
   end
 
   module Format

@@ -245,8 +245,11 @@ class StreamOptionsTest < Minitest::Test
     describe "an option that no direction accepts" do
       it "raises when it is set, listing the valid options" do
         error = assert_raises(ArgumentError) { path("a.csv.enc").option(:enc, compres: false) }
+        # symmetric-encryption 5 reads and writes .enc itself, with an option of its own.
+        own   = SymmetricEncryption.const_defined?(:IOStreams, false) ? ", :chunk_size" : ""
+
         assert_equal "Unknown option :compres for a :enc stream. " \
-                     "Valid options: :buffer_size, :version, :compress, :cipher_name, :header, :random_key, :random_iv.",
+                     "Valid options: :buffer_size, :version, :compress, :cipher_name, :header, :random_key, :random_iv#{own}.",
                      error.message
       end
 

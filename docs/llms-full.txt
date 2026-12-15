@@ -6943,9 +6943,10 @@ using the ciphers that the application configures for it, such as in `config/sym
 application. When no cipher is configured, reading raises `SymmetricEncryption::ConfigError`, and so does writing,
 before the file is opened.
 
-`.enc` files are read and written as they always have been. A file that a released version of Symmetric Encryption
-writes, up to 4.6.0, the latest, is not authenticated, see [Choosing encryption](security#choosing-encryption). To
-write `.encrypted` files instead, with your Symmetric Encryption keys or new ones, see
+`.enc` files are read and written as they always have been. A file that Symmetric Encryption 4 writes, up to 4.6.0,
+is not authenticated, and one that 5.0.0 writes is authenticated only when it is encrypted with an authenticated
+cipher, such as AES-256-GCM, see [Choosing encryption](security#choosing-encryption). To write `.encrypted` files
+instead, with your Symmetric Encryption keys or new ones, see
 [Moving from `.enc`](encryption#moving-from-enc).
 
 From version 5, the `symmetric-encryption` gem reads and writes `.enc` files itself, and IOStreams hands them to it
@@ -11368,13 +11369,16 @@ differ in what they detect when a file was changed:
   changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
-* **`.enc` has no integrity check of its own.** No released version of Symmetric Encryption, up to 4.6.0, the
-  latest, writes a MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only when
-  it happens to break the gzip compression of the data or the padding of the cipher, neither of which is meant to
-  detect a deliberate change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
-  released, Symmetric Encryption 5.0.0, which authenticates a file that it encrypts with an authenticated cipher, such
-  as AES-256-GCM, and to which IOStreams hands `.enc` files once it is installed, see
-  [Symmetric Encryption files](extensions#symmetric-encryption).
+* **`.enc` is authenticated only by Symmetric Encryption 5, with an authenticated cipher.** Symmetric Encryption 4,
+  up to 4.6.0, writes no MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only
+  when it happens to break the gzip compression of the data or the padding of the cipher, neither of which is meant
+  to detect a deliberate change. Symmetric Encryption 5.0.0, to which IOStreams hands `.enc` files once it is
+  installed, authenticates a file that it encrypts with an authenticated cipher, such as AES-256-GCM, and raises
+  `IOStreams::Errors::Corrupt` for one that was changed or cut short. It encrypts with the cipher of the gem's
+  configuration, which is AES-256-CBC unless the configuration names another, such as AES-256-GCM, for which 5.0.0
+  generates new keys, or with the one that `option(:enc, cipher_name: "aes-256-gcm")` names, see
+  [Symmetric Encryption files](extensions#symmetric-encryption). Prefer `.encrypted` for new files, see
+  [Moving from `.enc`](encryption#moving-from-enc), or Symmetric Encryption 5 with an authenticated cipher.
 
 For how each one holds up against a future quantum computer, see [Post-quantum readiness](#post-quantum-readiness).
 
@@ -11831,6 +11835,12 @@ the gem's exception, such as `OpenSSL::Cipher::CipherError`, which version 5 no 
 [What each stream raises](errors#what-each-stream-raises). See the gem's own upgrade notes for the rest of what
 version 5 changes.
 
+IOStreams v3.0 also reads and writes `.enc` files with symmetric-encryption 5, but raises
+`IOStreams::Errors::MissingKey` rather than `IOStreams::Errors::Corrupt` for one that is corrupt, cut short or not
+encrypted, since version 5 raises `SymmetricEncryption::DecryptionError` where version 4 raised
+`OpenSSL::Cipher::CipherError`. So with IOStreams v3.0, keep `gem "symmetric-encryption", "~> 4.6"`, or upgrade
+IOStreams to v3.1.
+
 An application that registers the format of symmetric-encryption 5 for `.enc` itself, as the gem's documentation
 tells an application of IOStreams v3.0 to do, can remove that registration, since v3.1 hands `.enc` to the gem without
 it, or keep it, which works as before:
@@ -11840,11 +11850,11 @@ it, or keep it, which works as before:
 IOStreams.register_extension(:enc, SymmetricEncryption::IOStreams::Format)
 ~~~
 
-v3.1 loads `symmetric_encryption/core` when the application has not loaded the gem, rather than `symmetric-encryption`
-as v3.0 did, which also loads the gem's integration with Rails and Active Record. It loads it when it is first asked
-for the reader or writer of `.enc`, such as to check options set for `.enc`, rather than only when reading or writing.
-An application that uses the gem with Rails loads it as it starts, such as with `Bundler.require`, which is
-unchanged.
+For `.enc`, v3.1 loads `symmetric_encryption/core` when the application has not loaded the gem, rather than
+`symmetric-encryption` as v3.0 did, which also loads the gem's integration with Rails and Active Record. It loads it
+when it is first asked for the reader or writer of `.enc`, such as to check options set for `.enc`, rather than only
+when reading or writing. An application that uses the gem with Rails loads it as it starts, such as with
+`Bundler.require`, which is unchanged.
 
 ## Upgrading to v3.0
 

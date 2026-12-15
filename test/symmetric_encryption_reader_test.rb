@@ -46,6 +46,9 @@ class SymmetricEncryptionReaderTest < Minitest::Test
 
     describe "the kind of failure" do
       it "is MissingKey for data encrypted with the version of a cipher that is not configured" do
+        # IOStreams reads .enc with symmetric-encryption 5 through the gem's own format, so this reader only meets the
+        # exceptions of version 4, whose CipherError version 5 deprecates.
+        skip("symmetric-encryption 5 reads .enc itself") if ::SymmetricEncryption.const_defined?(:IOStreams, false)
         primary = ::SymmetricEncryption.cipher
         ::SymmetricEncryption.cipher = ::SymmetricEncryption::Cipher.new(
           cipher_name: "aes-128-cbc", key: "ABCDEF1234567890", iv: "1234567890ABCDEF", version: 7
@@ -81,6 +84,9 @@ class SymmetricEncryptionReaderTest < Minitest::Test
       end
 
       it "is Corrupt for data that is not encrypted" do
+        # IOStreams reads .enc with symmetric-encryption 5 through the gem's own format, so this reader only meets the
+        # exceptions of version 4.
+        skip("symmetric-encryption 5 reads .enc itself") if ::SymmetricEncryption.const_defined?(:IOStreams, false)
         File.write(file_name, "Not encrypted data\n" * 10)
 
         error = assert_raises(OpenSSL::Cipher::CipherError) { IOStreams::SymmetricEncryption::Reader.file(file_name, &:read) }

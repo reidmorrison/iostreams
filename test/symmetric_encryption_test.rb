@@ -17,6 +17,14 @@ class SymmetricEncryptionTest < Minitest::Test
     # The options of `.enc` in IOStreams v3.0, which keep their names, meanings and defaults with either version.
     let(:v3_options) { %i[buffer_size version compress cipher_name header random_key random_iv] }
 
+    # Skips the test unless the installed symmetric-encryption is version 4, which does not provide the format of `.enc`
+    # files, as it is until version 5 is released, and the Gemfile installs it.
+    def skip_unless_symmetric_encryption4
+      return unless ::SymmetricEncryption.const_defined?(:IOStreams, false)
+
+      skip("symmetric-encryption #{::SymmetricEncryption::VERSION} provides the format of .enc files")
+    end
+
     it "answers whether its data is compressed and encrypted itself" do
       refute_predicate IOStreams::SymmetricEncryption, :compressed?
       assert_predicate IOStreams::SymmetricEncryption, :encrypted?
@@ -32,6 +40,8 @@ class SymmetricEncryptionTest < Minitest::Test
 
     describe "with symmetric-encryption 4, which does not provide the format of .enc files" do
       let(:path) { IOStreams.path(dir, "people.csv.enc") }
+
+      before { skip_unless_symmetric_encryption4 }
 
       it "reads and writes with its own reader and writer" do
         assert_equal IOStreams::SymmetricEncryption::Reader, IOStreams::SymmetricEncryption.reader_class
@@ -68,6 +78,7 @@ class SymmetricEncryptionTest < Minitest::Test
       end
 
       it "is reported once in a process, at the line of the application that first uses it" do
+        skip_unless_symmetric_encryption4
         script = prelude + <<~'RUBY'
           path = IOStreams.path(dir, "people.csv.enc").option(:enc, compress: false) # The first use.
           path.write("name\nJack\n")
@@ -88,6 +99,7 @@ class SymmetricEncryptionTest < Minitest::Test
       end
 
       it "is not reported later when deprecation warnings are off as it is first used" do
+        skip_unless_symmetric_encryption4
         lines = run_script(prelude + <<~RUBY)
           Warning[:deprecated] = false
           IOStreams.path(dir, "people.csv.enc").write("data")
@@ -103,7 +115,7 @@ class SymmetricEncryptionTest < Minitest::Test
       it "is not reported with symmetric-encryption 5" do
         lines = run_script(prelude + <<~'RUBY')
           require "symmetric_encryption_five_stub"
-          SymmetricEncryption.const_set(:IOStreams, SymmetricEncryptionFiveStub)
+          SymmetricEncryptionFiveStub.install
           path = IOStreams.path(dir, "people.csv.enc").option(:enc, chunk_size: 1024)
           path.write("name\nJack\n")
           puts path.read.inspect
@@ -133,9 +145,9 @@ class SymmetricEncryptionTest < Minitest::Test
     describe "with symmetric-encryption 5, which provides the format of .enc files" do
       let(:path) { IOStreams.path(dir, "people.csv.enc") }
 
-      before { ::SymmetricEncryption.const_set(:IOStreams, SymmetricEncryptionFiveStub) }
+      before { SymmetricEncryptionFiveStub.install }
 
-      after { ::SymmetricEncryption.send(:remove_const, :IOStreams) }
+      after { SymmetricEncryptionFiveStub.uninstall }
 
       it "reads and writes with the reader and writer of the gem's format" do
         assert_equal SymmetricEncryptionFiveStub::Reader, IOStreams::SymmetricEncryption.reader_class
@@ -215,21 +227,13 @@ class SymmetricEncryptionTest < Minitest::Test
     end
 
     describe "without symmetric-encryption" do
-      # The test helper loads the gem, so the script runs in a new process, which hides it, as if it were not installed.
+      # The test helper loads the gem, so the script runs in a new process, which takes the gem out of the load path, as
+      # if it were not installed, so that requiring it raises LoadError for the file required, as Ruby does for a gem
+      # that is not installed, see `IOStreams::Utils.soft_dependency_installed?`.
       it "takes and displays the options of v3.0, and raises LoadError naming the gem when reading or writing, " \
          "reporting no deprecation" do
         script = <<~'RUBY'
-          HIDDEN = %w[symmetric-encryption symmetric_encryption symmetric_encryption/core].freeze
-
-          module Kernel
-            alias_method :require_installed, :require
-
-            def require(name)
-              raise(LoadError, "cannot load such file -- #{name}") if HIDDEN.include?(name)
-
-              require_installed(name)
-            end
-          end
+          $LOAD_PATH.reject! { |dir| dir.include?("/symmetric-encryption-") }
           $stderr = $stdout
           require "iostreams"
           require "stringio"
@@ -265,6 +269,25 @@ class SymmetricEncryptionTest < Minitest::Test
 
         # Reading and writing without the gem is not deprecated, so it reports no deprecation warning.
         assert_equal [message, message, "loaded: false"], lines[4..]
+      end
+    end
+
+    describe "when the gem is installed, but cannot be loaded" do
+      # Takes a gem that symmetric-encryption requires out of the load path, as if it were missing.
+      it "raises its LoadError when asked for the reader or writer, such as to set the options of .enc" do
+        lines = run_script(<<~RUBY)
+          $LOAD_PATH.reject! { |dir| dir.include?("/coercible-") }
+          require "iostreams"
+          begin
+            IOStreams.path("people.csv.enc").option(:enc, compress: false)
+          rescue LoadError => e
+            puts e.message
+          end
+        RUBY
+
+        assert_equal ["Please install the gem 'symmetric-encryption' to support .enc streaming. " \
+                      "cannot load such file -- coercible"],
+                     lines
       end
     end
 

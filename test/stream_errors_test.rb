@@ -10,7 +10,8 @@ class StreamErrorsTest < Minitest::Test
   # The class of the exception that each stream raises for data that is not in its format.
   NOT_THE_FORMAT = {
     bz2:       "Bzip2::FFI::Error::MagicDataError",
-    enc:       "OpenSSL::Cipher::CipherError",
+    # symmetric-encryption 5 reads .enc itself, and raises its own exception.
+    enc:       SymmetricEncryption.const_defined?(:IOStreams, false) ? "SymmetricEncryption::DecryptionError" : "OpenSSL::Cipher::CipherError",
     # .encrypted reads its format itself, so it raises its own exception.
     encrypted: "IOStreams::Errors::StreamFailure",
     gz:        "Zlib::GzipFile::Error",
