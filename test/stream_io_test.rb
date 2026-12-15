@@ -352,8 +352,9 @@ class StreamIOTest < Minitest::Test
         assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", result
       end
 
-      # Rather than the writer of a gem within it, such as `Bzip2::FFI::Writer`, whose `#flush` returns that writer,
-      # which lacks the methods of an IO that the stream has, such as `#puts`.
+      # Rather than what the `#flush` of the writer of a gem within it returns: that writer, such as `Bzip2::FFI::Writer`,
+      # which lacks the methods of an IO that the stream has, such as `#puts`, or nil, as `Zlib::GzipWriter` returns on
+      # JRuby.
       it "returns itself from #flush, as IO#flush returns the IO, for the #{name.inspect} stream" do
         Dir.mktmpdir do |dir|
           path = IOStreams.path(dir, "people.#{name}")
