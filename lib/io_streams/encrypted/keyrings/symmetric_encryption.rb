@@ -20,15 +20,16 @@ module IOStreams
       # and as its provider information the version of the cipher that wrapped it, as decimal text, such as "3", which
       # only names the cipher in the message of a failure. Its ciphertext is what the gem returned.
       #
-      # The wrapped data key is only as strong as the gem's cipher. The gem's default, AES-256-CBC, is not authenticated:
-      # a wrapped data key that was changed either does not decrypt, so the reader raises MissingKey, or decrypts to
-      # another data key, which the key commitment of the message rejects as Corrupt. The application's other
-      # ciphertexts of the same keys are told apart by MARKER, which stops the gem's ciphertext of a value that the
-      # application encrypted, such as an attribute of a record, from serving as the wrapped data key of a message that
-      # anyone could write. That leaves, with the gem's default cipher, its ciphertext of a value that ends in MARKER,
-      # which only binary data can, and under a cipher in a stream mode, such as aes-256-cfb, its ciphertexts of a few
-      # values that someone knows. Nor does it authenticate the encryption context with the data key, as a raw AES
-      # keyring does, though the tag of the header still does.
+      # The wrapped data key is only as strong as the gem's cipher. AES-256-CBC, the default of symmetric-encryption 4,
+      # is not authenticated: a wrapped data key that was changed either does not decrypt, so the reader raises
+      # MissingKey, or decrypts to another data key, which the key commitment of the message rejects as Corrupt.
+      # AES-256-GCM, the default of symmetric-encryption 5, which is the first to decrypt it, is authenticated: a wrapped
+      # data key that was changed does not decrypt. The application's other ciphertexts of the same keys are told apart
+      # by MARKER, which stops the gem's ciphertext of a value that the application encrypted, such as an attribute of a
+      # record, from serving as the wrapped data key of a message that anyone could write. That leaves, under either
+      # default, its ciphertext of a value that ends in MARKER, which only binary data can, and under a cipher in a
+      # stream mode, such as aes-256-cfb, its ciphertexts of a few values that someone knows. Nor does it authenticate
+      # the encryption context with the data key, as a raw AES keyring does, though the tag of the header still does.
       #
       # Only Ruby with the same Symmetric Encryption configuration unwraps the data keys that it wraps.
       #
@@ -42,8 +43,8 @@ module IOStreams
 
         # The 16 bytes that follow the data key in what the gem encrypts, a block of AES, which tell its ciphertext apart
         # from the gem's ciphertexts of the application's own values: no UTF-8 text holds them, since it never holds the
-        # bytes 0xFF and 0xFE. They follow the data key, since a cipher in the gem's default mode, CBC, lets anyone who
-        # knows the first block of a value change it, by changing the IV, but not a later one.
+        # bytes 0xFF and 0xFE. They follow the data key, since a cipher in CBC mode, the default of symmetric-encryption
+        # 4, lets anyone who knows the first block of a value change it, by changing the IV, but not a later one.
         MARKER = "\xFF\xFEIOStreams key\x00".b.freeze
 
         # The number of bytes that the gem encrypts for each data key.
@@ -108,8 +109,10 @@ module IOStreams
         # of the same version with other key material, or was changed, or is the gem's ciphertext of another value.
         #
         # Raises `SymmetricEncryption::ConfigError`, tagged as `IOStreams::Errors::MissingKey`, when the gem has no
-        # cipher configured to decrypt one of them with. One whose ciphertext is longer than MAX_CIPHERTEXT_LENGTH, so
-        # that it is not one that this keyring wrote, is skipped without asking the gem.
+        # cipher configured to decrypt one of them with, but not the `SymmetricEncryption::UnknownVersionError`, a
+        # `ConfigError`, of symmetric-encryption 5 for a version that is not configured, which only means that the data
+        # key is not one that it unwraps. One whose ciphertext is longer than MAX_CIPHERTEXT_LENGTH, so that it is not one
+        # that this keyring wrote, is skipped without asking the gem.
         #
         # Parameters
         #   wrapped_keys: [Array<IOStreams::Encrypted::WrappedKey>]
@@ -161,9 +164,10 @@ module IOStreams
         # The gem's header names the cipher, as `SymmetricEncryption.decrypt` reads it, but without its encoding of the
         # ciphertext as text. Anyone can change a wrapped data key, which the gem does not check before it decrypts it, so
         # whatever it raises for one means that it does not decrypt it: such as `SymmetricEncryption::CipherError` for a
-        # cipher that is not configured, `OpenSSL::Cipher::CipherError` for its padding, or `ArgumentError` for its IV.
-        # The gem raises `SymmetricEncryption::ConfigError` when the application has configured no cipher at all, a key
-        # that is missing.
+        # cipher that is not configured, `OpenSSL::Cipher::CipherError` for its padding, or `ArgumentError` for its IV,
+        # and from symmetric-encryption 5, `SymmetricEncryption::DecryptionError`, or `UnknownVersionError`, a
+        # `ConfigError`, for a cipher that is not configured. The gem raises any other `SymmetricEncryption::ConfigError`
+        # when the application has configured no cipher at all, a key that is missing.
         def decrypt(ciphertext)
           return if ciphertext.bytesize > MAX_CIPHERTEXT_LENGTH
 
@@ -178,6 +182,8 @@ module IOStreams
 
           plaintext.byteslice(0, Suite::DATA_KEY_LENGTH).freeze
         rescue ::SymmetricEncryption::ConfigError => e
+          return if symmetric_encryption5? && e.is_a?(::SymmetricEncryption::UnknownVersionError)
+
           raise(Errors::MissingKey.tag(e))
         rescue StandardError
           nil
@@ -186,8 +192,22 @@ module IOStreams
         # Returns [true|false] whether the gem's header is of the form that #wrap has the gem write: with an IV, and
         # without a key, a cipher name or compression, which would have the gem decrypt with a key or a cipher that the
         # header chose, rather than with the cipher of its version, or decompress what it decrypts.
+        #
+        # symmetric-encryption 5 also writes an auth tag, for an authenticated cipher, such as aes-256-gcm, which it
+        # checks is the cipher of the header's version, and checks the tag as it decrypts. Its header can also hold the
+        # chunk size of a stream, which is not the form of a single value. symmetric-encryption 4 reads an auth tag, but
+        # never checks it, so with it the header has none.
         def written_form?(header)
-          !header.iv.nil? && header.key.nil? && header.cipher_name.nil? && !header.compressed?
+          return false if header.iv.nil? || !header.key.nil? || !header.cipher_name.nil? || header.compressed?
+          return header.auth_tag.nil? unless symmetric_encryption5?
+
+          header.chunk_size.nil?
+        end
+
+        # Returns [true|false] whether the gem is symmetric-encryption 5 or later, which added
+        # `SymmetricEncryption::DecryptionError` and `UnknownVersionError`, and checks the auth tag of a header.
+        def symmetric_encryption5?
+          ::SymmetricEncryption.const_defined?(:DecryptionError, false)
         end
       end
     end
