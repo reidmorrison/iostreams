@@ -326,15 +326,19 @@ module Paths
     end
 
     module StubNetSFTP
-      # Replaces Net::SFTP with the supplied stand-in while the block runs, then restores the real Net::SFTP when it
-      # was loaded, so that the tests against a live server still work when they run afterwards.
+      # Replaces Net::SFTP with the supplied stand-in while the block runs, then restores the real Net::SFTP, so that the
+      # tests against a live server still work when they run afterwards. Loads net-sftp first, since the path requires it
+      # before each use, which would otherwise load it into the stand-in.
       def self.replace(stub_sftp)
-        original = Net.send(:remove_const, :SFTP) if defined?(Net::SFTP)
-        Net.const_set(:SFTP, stub_sftp)
-        yield
-      ensure
-        Net.send(:remove_const, :SFTP)
-        Net.const_set(:SFTP, original) if original
+        require "net/sftp"
+        original = Net.send(:remove_const, :SFTP)
+        begin
+          Net.const_set(:SFTP, stub_sftp)
+          yield
+        ensure
+          Net.send(:remove_const, :SFTP)
+          Net.const_set(:SFTP, original)
+        end
       end
     end
 
@@ -1299,6 +1303,27 @@ module Paths
             assert_instance_of Errno::ECONNREFUSED, error
             assert_equal "sftp://example.org/data/a.csv", error.display_name
           end
+        end
+
+        # Bundler requires the version file of a gem from a `path:` or `git:` source as it evaluates its gemspec, which
+        # defines the module `Net::SFTP`, but not the rest of the gem. Other tests load the gem, so the path connects in
+        # a process of its own.
+        it "loads net-sftp when only its version is loaded" do
+          script = <<~RUBY
+            require "net/sftp/version"
+            require "iostreams"
+            require "socket"
+            server = TCPServer.new("127.0.0.1", 0)
+            port   = server.addr[1]
+            server.close
+            begin
+              IOStreams.path("sftp://127.0.0.1:\#{port}/a.csv", username: "jack").size
+            rescue IOStreams::Errors::Unavailable => e
+              print e.class
+            end
+          RUBY
+
+          assert_equal ["Errno::ECONNREFUSED"], run_script(script)
         end
 
         it "does not tag a failure to connect that the block of #each_child raises" do

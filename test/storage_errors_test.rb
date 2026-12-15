@@ -236,17 +236,21 @@ class StorageErrorsTest < Minitest::Test
       Open3.stub(:popen2e, popen, &)
     end
 
-    # Runs the block with a stand-in for Net::SFTP, whose session is a StubSFTPSession, then restores Net::SFTP.
+    # Runs the block with a stand-in for Net::SFTP, whose session is a StubSFTPSession, then restores Net::SFTP. Loads
+    # net-sftp first, since the path requires it before each use, which would otherwise load it into the stand-in.
     def with_net_sftp
       stub_sftp = Module.new
       stub_sftp.const_set(:StatusException, StubStatusException)
       stub_sftp.define_singleton_method(:start) { |*_args, &block| block.call(StubSFTPSession.new) }
-      original = Net.send(:remove_const, :SFTP) if defined?(Net::SFTP)
-      Net.const_set(:SFTP, stub_sftp)
-      yield
-    ensure
-      Net.send(:remove_const, :SFTP)
-      Net.const_set(:SFTP, original) if original
+      require "net/sftp"
+      original = Net.send(:remove_const, :SFTP)
+      begin
+        Net.const_set(:SFTP, stub_sftp)
+        yield
+      ensure
+        Net.send(:remove_const, :SFTP)
+        Net.const_set(:SFTP, original)
+      end
     end
 
     # Asserts that each exception raised by the block supplied to #each_child is raised as it is, without tagging it
