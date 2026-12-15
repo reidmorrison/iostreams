@@ -16,7 +16,7 @@ module IOStreams
       #
       # The gem checks them as it creates its writer, so one is created on an output that is discarded.
       def self.check(compress: true, version: nil, cipher_name: nil, header: true, random_key: true, random_iv: true)
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption)
+        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming")
 
         ::SymmetricEncryption::Writer.new(
           ::StringIO.new,
@@ -65,7 +65,7 @@ module IOStreams
       #     Default: true
       def self.stream(output_stream, compress: true, version: nil, cipher_name: nil, header: true, random_key: true,
                       random_iv: true, &block)
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption)
+        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming")
 
         writer = ::SymmetricEncryption::Writer.new(
           output_stream,
