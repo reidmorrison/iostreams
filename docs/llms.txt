@@ -28,7 +28,7 @@ mode.
 - [Errors](https://iostreams.reidmorrison.com/errors): rescuing a missing file, a file that cannot be accessed, or a server that cannot be reached, the same way wherever the file is stored, with `IOStreams::Errors::NotFound`, `PermissionDenied` and `Unavailable`, and the other exceptions that IOStreams raises.
 - [PGP Encryption](https://iostreams.reidmorrison.com/pgp): reading, writing, signing and verifying PGP files with GnuPG, and managing keys.
 - [Configuration](https://iostreams.reidmorrison.com/config): keeping paths in configuration, named roots with `IOStreams.add_root`, the temp directory and when temp files are used, the logger, and every process-wide setting.
-- [Security](https://iostreams.reidmorrison.com/security): allowed paths, untrusted names and urls, keeping credentials out of logs, uploaded files, and processing PGP files safely.
+- [Security](https://iostreams.reidmorrison.com/security): allowed paths, untrusted names and urls, keeping credentials out of logs, uploaded files, processing PGP files safely, and post-quantum readiness of PGP keys, TLS and SFTP.
 - [Extending IOStreams](https://iostreams.reidmorrison.com/extending): registering a format for a file name extension, and a path class for a url scheme.
 - [Upgrading IOStreams](https://iostreams.reidmorrison.com/upgrading): changes that may need updates to your application when upgrading to v3.0, v2.1 or v2.0.
 
