@@ -25,7 +25,7 @@ and how to set the streams of a file whose name has none, is explained in
 | `.zst` | [Zstandard](#zstandard) | The `zstd-ruby` gem, 2.0.0 or later, or on JRuby the zstd-jni jar | None | `level` |
 | `.encrypted` | [AES-256-GCM](#aes-256-gcm) | Nothing: `openssl` is part of Ruby, and JRuby uses the JDK | `keyring`, `context` | `keyring`, `context`, `frame_length` |
 | `.pgp`, `.gpg` | [PGP](#pgp) | The `gpg` program of GnuPG | `passphrase`, `signer` and more, see [Reader options](pgp#reader-options) | `recipient`, `signer` and more, see [Writer options](pgp#writer-options) |
-| `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv` |
+| `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, 5 or later, or 4, which is deprecated, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv`, and with symmetric-encryption 5 its own, such as `chunk_size` |
 | `.xlsx`, `.xlsm` | [Excel spreadsheets](#excel-spreadsheets) | `rubyzip` to read, and `zip_kit` to write | None | `sheet_name`, `auto_format`, `use_shared_strings` |
 
 Only the registered extensions at the end of the name count, after its first `.`, whatever their case, so
@@ -283,6 +283,16 @@ writes, up to 4.6.0, the latest, is not authenticated, see [Choosing encryption]
 write `.encrypted` files instead, with your Symmetric Encryption keys or new ones, see
 [Moving from `.enc`](encryption#moving-from-enc).
 
+From version 5, the `symmetric-encryption` gem reads and writes `.enc` files itself, and IOStreams hands them to it
+whenever it is installed, so the gem decides their options and the kinds of their failures, see
+[Streaming with IOStreams](https://encryption.reidmorrison.com/files.html#streaming-with-iostreams) in its
+documentation. Every option below keeps its name, meaning and default, and the gem adds options of its own, such as
+`chunk_size`. Version 5 reads every `.enc` file that earlier versions wrote. It needs no
+`IOStreams.register_extension(:enc, ...)` of its format. With symmetric-encryption 4, IOStreams
+reads and writes `.enc` files itself, which is deprecated, since IOStreams v4.0 will need symmetric-encryption 5: it
+reports a deprecation warning once in a process, the first time that it uses symmetric-encryption 4, see
+[Upgrading to v3.1](upgrading#symmetric-encryption-4-deprecated).
+
 By default each file is compressed with gzip, and then encrypted with a random key and IV of its own. The header at
 the start of the file holds them, the key encrypted with the configured cipher, and records whether the data is
 compressed, so reading needs no options:
@@ -298,6 +308,8 @@ end
 # => {"name" => "Jack Jones", "ssn" => "123-45-6789"}
 ~~~
 
+The options of `.enc` with symmetric-encryption 4, which version 5 keeps:
+
 | Option | When | Default | Description |
 |--------|------|---------|-------------|
 | `compress` | Writing | `true` | Compress the data with gzip before encrypting it. Set `false` for data that is already compressed. |
@@ -308,13 +320,15 @@ end
 | `header` | Writing | `true` | Write the header. A file is only written without one with `compress: false`, `random_key: false` and `random_iv: false`. |
 | `buffer_size` | Reading | 16384 | The number of bytes to read from the file at a time. |
 
-A `version` that is not configured raises `SymmetricEncryption::CipherError` before the file is opened.
+With symmetric-encryption 4, a `version` that is not configured raises `SymmetricEncryption::CipherError` before the
+file is opened.
 
 Reading a file whose header names a version of the cipher that is not configured raises
-`SymmetricEncryption::CipherError`, tagged as `IOStreams::Errors::MissingKey`. Data that the cipher cannot decrypt,
-such as data that is damaged, cut short, or encrypted with another key, raises `OpenSSL::Cipher::CipherError`, tagged
-as `IOStreams::Errors::Corrupt`, and so does an empty file, which the writer never writes, since encrypting no data
-still writes the header, or a block of padding. See [Errors](errors#what-each-stream-raises).
+`IOStreams::Errors::MissingKey`. Data that the cipher cannot decrypt, such as data that is damaged, cut short, or
+encrypted with another key, raises `IOStreams::Errors::Corrupt`, and so does an empty file, which the writer never
+writes, since encrypting no data still writes the header, or a block of padding. Each is the exception of the gem,
+tagged with its kind of failure, which differs between symmetric-encryption 4 and 5, so rescue the kind of failure
+rather than the class of the gem. See [Errors](errors#what-each-stream-raises).
 
 ## Excel spreadsheets
 

@@ -2,6 +2,9 @@
 
 module IOStreams
   module SymmetricEncryption
+    # Decrypts `.enc` data with symmetric-encryption 4, which does not provide the format of `.enc` files itself, as
+    # version 5 does, see `IOStreams::SymmetricEncryption.reader_class`. Reading with version 4 is deprecated, see
+    # `IOStreams::SymmetricEncryption::Version4`.
     class Reader < IOStreams::Reader
       def self.option_names
         %i[buffer_size version]
@@ -40,10 +43,7 @@ module IOStreams
       # Raises `IOStreams::Errors::StreamFailure`, tagged the same way, for empty data, which the writer never writes,
       # since encrypting no data still writes the header, or a block of padding.
       def self.stream(input_stream, buffer_size: 16_384, version: nil, &block)
-        # Loads the gem unless its reader is defined, as `symmetric_encryption/core` defines it, rather than its module,
-        # which its version file defines alone, or each time, since `require` in another Ractor waits for the main one,
-        # see `Utils.load_soft_dependency`.
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption::Reader)
+        SymmetricEncryption.load_gem
 
         begin
           input      = Input.new(input_stream)

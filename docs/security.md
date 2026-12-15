@@ -284,7 +284,8 @@ differ in what they detect when a file was changed:
   it happens to break the gzip compression of the data or the padding of the cipher, neither of which is meant to
   detect a deliberate change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
   released, Symmetric Encryption 5.0.0, which authenticates a file that it encrypts with an authenticated cipher, such
-  as AES-256-GCM.
+  as AES-256-GCM, and to which IOStreams hands `.enc` files once it is installed, see
+  [Symmetric Encryption files](extensions#symmetric-encryption).
 
 For how each one holds up against a future quantum computer, see [Post-quantum readiness](#post-quantum-readiness).
 

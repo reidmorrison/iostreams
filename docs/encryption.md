@@ -604,9 +604,12 @@ that is not registered, no keyring registered at all, or a context that is not p
 
 ## Moving from `.enc` {#moving-from-enc}
 
-`.enc` files, which the symmetric-encryption gem encrypts, keep working as they are, with no deprecation, so files
-encrypted years ago stay readable. New files can be written as `.encrypted` instead, whose frames are authenticated
-with AES-256-GCM, and which other languages read with the right keyring. Either way of moving works:
+`.enc` files, which the symmetric-encryption gem encrypts, keep working as they are, so files encrypted years ago stay
+readable: `.enc` itself is not deprecated. From version 5 the gem reads and writes `.enc` files itself, and IOStreams
+hands them to it, while reading and writing them with symmetric-encryption 4 is deprecated, see
+[Upgrading to v3.1](upgrading#symmetric-encryption-4-deprecated). New files can be written as `.encrypted` instead,
+whose frames are authenticated with AES-256-GCM, and which other languages read with the right keyring. Either way of
+moving works:
 
 1. **Keep your Symmetric Encryption keys:** register a Symmetric Encryption keyring, which wraps each file's data key
    with the gem's primary cipher, so no new secret is needed:

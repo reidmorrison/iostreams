@@ -19,7 +19,8 @@ and the security issues to check. For every change in each release, see the
 ## Upgrading to v3.1
 
 v3.1 adds `.encrypted` files, see [Encryption](encryption). It changes how a file is read and written only when its
-name holds `.encrypted`, so most applications upgrade without any code changes.
+name holds `.encrypted`, so most applications upgrade without any code changes. It also hands `.enc` files to
+symmetric-encryption 5 once it is installed, and deprecates reading and writing them with symmetric-encryption 4.
 
 ### Files named `.encrypted` are decrypted and encrypted
 
@@ -53,6 +54,52 @@ IOStreams.path("archive/people.csv.encrypted").copy_from("inbox/people.csv.encry
 # Decompress the file, without decrypting what it holds
 data = IOStreams.path("backup.encrypted.gz").stream(:gz).read
 ```
+
+### `.enc` with symmetric-encryption 4 is deprecated {#symmetric-encryption-4-deprecated}
+
+From version 5, the `symmetric-encryption` gem reads and writes `.enc` files itself, and v3.1 hands them to it
+whenever it is installed, so the gem decides their options and the kinds of their failures. With symmetric-encryption
+4, IOStreams still reads and writes `.enc` files itself, as v3.0 does, but since IOStreams v4.0 will need
+symmetric-encryption 5, it now reports a deprecation warning, see [Seeing deprecation warnings](#seeing-deprecation-warnings):
+
+~~~
+app/jobs/export_job.rb:12: warning: IOStreams: Reading and writing .enc files with symmetric-encryption 4 is deprecated, upgrade to symmetric-encryption 5, which reads and writes them itself, including every .enc file that earlier versions wrote. IOStreams v4.0 will need symmetric-encryption 5 or later for .enc files
+~~~
+
+Unlike the warning for a deprecated method or option, which is reported each time that it is used, this one is
+reported once in a process, the first time that IOStreams uses symmetric-encryption 4 for `.enc`, such as to read or
+write a file, or to check the options set for `.enc`, at that line of your application, since the fix is the version
+of the gem rather than that line. When deprecation warnings are off at that moment, the process does not report it
+later, even once they are turned on, so to see it, turn them on as the application starts, such as with
+`RUBYOPT=-W:deprecated`.
+
+Fix: upgrade the gem to symmetric-encryption 5, which reads every `.enc` file that earlier versions wrote:
+
+~~~ruby
+gem "symmetric-encryption", "~> 5.0"
+~~~
+
+The options of `.enc` keep their names, meanings and defaults, and the gem adds its own, such as `chunk_size`, see
+[Symmetric Encryption files](extensions#symmetric-encryption). Rescue a failure to read an `.enc` file by its kind,
+`IOStreams::Errors::Corrupt` or `IOStreams::Errors::MissingKey`, which both versions tag, rather than by the class of
+the gem's exception, such as `OpenSSL::Cipher::CipherError`, which version 5 no longer raises, see
+[What each stream raises](errors#what-each-stream-raises). See the gem's own upgrade notes for the rest of what
+version 5 changes.
+
+An application that registers the format of symmetric-encryption 5 for `.enc` itself, as the gem's documentation
+tells an application of IOStreams v3.0 to do, can remove that registration, since v3.1 hands `.enc` to the gem without
+it, or keep it, which works as before:
+
+~~~ruby
+# No longer needed with IOStreams v3.1
+IOStreams.register_extension(:enc, SymmetricEncryption::IOStreams::Format)
+~~~
+
+v3.1 loads `symmetric_encryption/core` when the application has not loaded the gem, rather than `symmetric-encryption`
+as v3.0 did, which also loads the gem's integration with Rails and Active Record. It loads it when it is first asked
+for the reader or writer of `.enc`, such as to check options set for `.enc`, rather than only when reading or writing.
+An application that uses the gem with Rails loads it as it starts, such as with `Bundler.require`, which is
+unchanged.
 
 ## Upgrading to v3.0
 

@@ -1,25 +1,41 @@
 # frozen_string_literal: true
 
 module IOStreams
-  # Encryption using the `symmetric-encryption` gem.
+  # The format of `.enc` files, which the `symmetric-encryption` gem encrypts and decrypts.
+  #
+  # From version 5 the gem provides the format of `.enc` files itself, `SymmetricEncryption::IOStreams::Format`, whose
+  # reader and writer this format hands reading and writing to, see .reader_class and .writer_class, so that the gem
+  # that writes the format decides its options and the kinds of its failures. With version 4, which does not provide
+  # it, this format reads and writes with its own reader and writer, which is deprecated, see `Version4`, and so it does
+  # when the gem is not installed, whose reader and writer then raise LoadError.
+  #
+  # `.enc` stays registered to this format, rather than to the gem's, so that a file named `.enc` is encrypted, or
+  # raises, whatever version of the gem is installed, or none, rather than written as it is.
   module SymmetricEncryption
     extend StreamFormat
 
-    autoload :Reader, "io_streams/symmetric_encryption/reader"
-    autoload :Writer, "io_streams/symmetric_encryption/writer"
+    autoload :Reader,   "io_streams/symmetric_encryption/reader"
+    autoload :Version4, "io_streams/symmetric_encryption/version4"
+    autoload :Writer,   "io_streams/symmetric_encryption/writer"
 
-    # Returns [Class] the class that decrypts.
+    # Returns [Class] the class that decrypts: the reader of the format of the installed gem, see .installed_format, or
+    # this format's own when the gem is not installed.
     def self.reader_class
-      Reader
+      format = installed_format
+      format ? format.reader_class : Reader
     end
 
-    # Returns [Class] the class that encrypts.
+    # Returns [Class] the class that encrypts: the writer of the format of the installed gem, see .installed_format, or
+    # this format's own when the gem is not installed.
     def self.writer_class
-      Writer
+      format = installed_format
+      format ? format.writer_class : Writer
     end
 
     # Returns [true|false] whether data in this format is compressed: false, since compression within an
     # encrypted file is optional, and only its header records whether it was used.
+    #
+    # Answered without loading the gem, as is .encrypted?.
     def self.compressed?
       false
     end
@@ -28,5 +44,53 @@ module IOStreams
     def self.encrypted?
       true
     end
+
+    # Loads the `symmetric-encryption` gem unless its reader is defined, which `symmetric_encryption/core` defines with
+    # the rest of what reading and writing `.enc` needs, rather than its module, which its version file defines alone,
+    # such as when Bundler evaluates the gemspec of the gem from a `path:` or `git:` source. It does not `require` each
+    # time, since in a Ractor other than the main one `require` waits for the main Ractor, even for a gem that is
+    # loaded, see `Utils.load_soft_dependency`.
+    #
+    # It requires `symmetric_encryption/core`, rather than `symmetric-encryption`, the gem's full entry point, which
+    # also loads Rails and Active Support when they are installed, and adds the gem's attributes to Active Record:
+    # IOStreams needs only the ciphers, and the reader and writer of files, or the format that the gem provides, so it
+    # does not load the rest into an application that did not load the gem itself. An application that uses the gem
+    # with Rails loads it as it starts, such as with `Bundler.require`, since the Rails integration of a gem loaded later
+    # does not configure its ciphers.
+    #
+    # Raises LoadError, naming the gem, when it is not installed.
+    def self.load_gem
+      return if defined?(::SymmetricEncryption::Reader)
+
+      Utils.load_soft_dependency("symmetric-encryption", ".enc streaming", "symmetric_encryption/core")
+    end
+
+    # Returns [Module|nil] the format of `.enc` files of the installed `symmetric-encryption` gem, loading the gem when it
+    # is not loaded, see .load_gem: the one that the gem provides from version 5, `SymmetricEncryption::IOStreams::Format`,
+    # otherwise `Version4`, the reader and writer of this format for version 4, whose file reports that it is deprecated
+    # as it loads, once in a process, or nil when the gem is not installed.
+    #
+    # It asks each time, rather than keep the answer, since the class-level state of IOStreams can only be set in the
+    # main Ractor, and a constant that is defined costs little to look up. `const_defined?` does not search `Object`,
+    # where `IOStreams` itself is defined, and is true for a constant that the gem autoloads, which then loads.
+    def self.installed_format
+      return unless gem_loaded?
+      return Version4 unless ::SymmetricEncryption.const_defined?(:IOStreams, false)
+
+      streams = ::SymmetricEncryption::IOStreams
+      streams.const_defined?(:Format, false) ? streams::Format : Version4
+    end
+    private_class_method :installed_format
+
+    # Returns [true|false] whether the `symmetric-encryption` gem is loaded, loading it when it is installed, see
+    # .load_gem. When it cannot be loaded, the reader and writer of this format raise its LoadError when they read or
+    # write, while the options of `.enc` can still be set and displayed.
+    def self.gem_loaded?
+      load_gem
+      true
+    rescue LoadError
+      false
+    end
+    private_class_method :gem_loaded?
   end
 end
