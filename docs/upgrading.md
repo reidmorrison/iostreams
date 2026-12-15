@@ -104,8 +104,9 @@ IOStreams.register_extension(:enc, SymmetricEncryption::IOStreams::Format)
 For `.enc`, v3.1 loads `symmetric_encryption/core` when the application has not loaded the gem, rather than
 `symmetric-encryption` as v3.0 did, which also loads the gem's integration with Rails and Active Record. It loads it
 when it is first asked for the reader or writer of `.enc`, such as to check options set for `.enc`, rather than only
-when reading or writing. An application that uses the gem with Rails loads it as it starts, such as with
-`Bundler.require`, which is unchanged.
+when reading or writing. The new [Symmetric Encryption keyring](encryption#symmetric-encryption-keyrings) of
+`.encrypted` files loads it the same way, when it is built. An application that uses the gem with Rails loads it as it
+starts, such as with `Bundler.require`, which is unchanged.
 
 ## Upgrading to v3.0
 

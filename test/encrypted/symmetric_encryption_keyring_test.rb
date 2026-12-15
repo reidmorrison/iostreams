@@ -52,7 +52,7 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
 
     # Returns [SymmetricEncryption::Cipher] a cipher of aes-256-gcm of the supplied version, with a new random key, or
     # the supplied one, which symmetric-encryption 4.6 encrypts, but does not decrypt, since it does not keep its tag,
-    # and symmetric-encryption 5 does, its default cipher.
+    # and symmetric-encryption 5 does, which generates new keys for it.
     def gcm_cipher(version = 7, key: Random.bytes(32))
       SymmetricEncryption::Cipher.new(cipher_name: "aes-256-gcm", key: key, iv: Random.bytes(12), version: version)
     end
@@ -301,6 +301,23 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
         assert_nil keyring.unwrap([wrapped_key(forged)], context)
       end
 
+      it "answers nil for a header whose key names a cipher that OpenSSL does not support, whatever the openssl gem" do
+        key        = gem_header(0, 0x10, "bogus") + Random.bytes(16)
+        forged     = gem_header(0, 0x60, Random.bytes(16), key) + Random.bytes(48)
+        new_cipher = OpenSSL::Cipher.method(:new)
+        # As the openssl gem raises it before version 4, which raises OpenSSL::Cipher::CipherError instead.
+        openssl3 = lambda do |name|
+          raise("unsupported cipher algorithm (#{name})") if name == "bogus"
+
+          new_cipher.call(name)
+        end
+
+        assert_nil keyring.unwrap([wrapped_key(forged)], context)
+        OpenSSL::Cipher.stub(:new, openssl3) do
+          assert_nil keyring.unwrap([wrapped_key(forged)], context)
+        end
+      end
+
       it "answers nil for a header with an auth tag under a cipher that is not authenticated, which the gem may not check" do
         iv     = Random.bytes(16)
         cipher = OpenSSL::Cipher.new("aes-128-cbc").encrypt
@@ -500,7 +517,9 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
             alias_method :require_installed, :require
 
             def require(name)
-              raise(LoadError, "cannot load such file -- #{name}") if name == "symmetric-encryption"
+              if %w[symmetric-encryption symmetric_encryption/core].include?(name)
+                raise(LoadError, "cannot load such file -- #{name}")
+              end
 
               require_installed(name)
             end
@@ -526,18 +545,51 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
 
       it "raises LoadError when the gem is not installed" do
         assert_equal "Please install the gem 'symmetric-encryption' to support the :symmetric_encryption keyring of " \
-                     ".encrypted files. cannot load such file -- symmetric-encryption", build_in_new_process(hidden: true)
+                     ".encrypted files. cannot load such file -- symmetric_encryption/core",
+                     build_in_new_process(hidden: true)
       end
 
-      # An application that loads `symmetric_encryption/core` does not load the rest of the gem, such as its Rails hooks.
+      # It loads the gem as `.enc` does, see `IOStreams::SymmetricEncryption.load_gem`: only its core, without the rest of
+      # the gem, such as its Rails hooks.
+      it "loads only the core of the gem" do
+        assert_equal "core", build_in_new_process
+      end
+
       it "loads no more of the gem when the application loaded its core" do
         assert_equal "core", build_in_new_process(first: "symmetric_encryption/core")
       end
 
       # Bundler requires the version file of a gem from a `path:` or `git:` source as it evaluates its gemspec, which
       # defines the module `SymmetricEncryption`, but not the rest of the gem.
-      it "loads the gem when only its version file is loaded" do
-        assert_equal "fullcore", build_in_new_process(first: "symmetric_encryption/version")
+      it "loads the core of the gem when only its version file is loaded" do
+        assert_equal "core", build_in_new_process(first: "symmetric_encryption/version")
+      end
+
+      # `.enc` with symmetric-encryption 4 reports a deprecation, see `IOStreams::SymmetricEncryption::Version4`, which the
+      # keyring, with either version of the gem, does not.
+      it "reports no deprecation as it loads the gem, wraps and unwraps" do
+        lines = run_script(<<~'RUBY')
+          $stderr = $stdout
+          Warning[:deprecated] = true
+          require "iostreams"
+          require "stringio"
+          begin
+            IOStreams.keyring(:symmetric_encryption)
+          rescue SymmetricEncryption::ConfigError
+            # No cipher is configured in the new process.
+          end
+          SymmetricEncryption.cipher = SymmetricEncryption::Cipher.new(
+            cipher_name: "aes-256-cbc", key: "1234567890ABCDEF1234567890ABCDEF", iv: "1234567890ABCDEF"
+          )
+          keyring = IOStreams.keyring(:symmetric_encryption)
+          output  = StringIO.new
+          IOStreams.stream(output).stream(:encrypted, keyring: keyring).write("data")
+          puts IOStreams.stream(StringIO.new(output.string)).stream(:encrypted, keyring: keyring).read
+          puts "Version4 loaded: #{IOStreams::SymmetricEncryption.autoload?(:Version4).nil?}"
+        RUBY
+
+        assert_empty lines.grep(/IOStreams: /)
+        assert_equal ["data", "Version4 loaded: false"], lines.last(2)
       end
 
       it "loads the gem only when a keyring is built" do

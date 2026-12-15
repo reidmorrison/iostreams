@@ -11,6 +11,9 @@ module IOStreams
   #
   # `.enc` stays registered to this format, rather than to the gem's, so that a file named `.enc` is encrypted, or
   # raises, whatever version of the gem is installed, or none, rather than written as it is.
+  #
+  # It also loads the gem for the rest of IOStreams, such as the `:symmetric_encryption` keyring of `.encrypted` files,
+  # see .load_gem, so that one place decides which of its files IOStreams requires, and when.
   module SymmetricEncryption
     extend StreamFormat
 
@@ -52,23 +55,31 @@ module IOStreams
     end
 
     # Loads the `symmetric-encryption` gem unless its reader is defined, which `symmetric_encryption/core` defines with
-    # the rest of what reading and writing `.enc` needs, rather than its module, which its version file defines alone,
-    # such as when Bundler evaluates the gemspec of the gem from a `path:` or `git:` source. It does not `require` each
-    # time, since in a Ractor other than the main one `require` waits for the main Ractor, even for a gem that is
-    # loaded, see `Utils.load_soft_dependency`.
+    # the rest of what IOStreams uses of the gem, rather than its module, which its version file defines alone, such as
+    # when Bundler evaluates the gemspec of the gem from a `path:` or `git:` source. It does not `require` each time,
+    # since in a Ractor other than the main one `require` waits for the main Ractor, even for a gem that is loaded, see
+    # `Utils.load_soft_dependency`.
     #
     # It requires `symmetric_encryption/core`, rather than `symmetric-encryption`, the gem's full entry point, which
     # also loads Rails and Active Support when they are installed, and adds the gem's attributes to Active Record:
-    # IOStreams needs only the ciphers, and the reader and writer of files, or the format that the gem provides, so it
-    # does not load the rest into an application that did not load the gem itself. An application that uses the gem
-    # with Rails loads it as it starts, such as with `Bundler.require`, since the Rails integration of a gem loaded later
-    # does not configure its ciphers.
+    # IOStreams needs only the ciphers, their header, and the reader and writer of files, or the format that the gem
+    # provides, so it does not load the rest into an application that did not load the gem itself. An application that
+    # uses the gem with Rails loads it as it starts, such as with `Bundler.require`, since the Rails integration of a gem
+    # loaded later does not configure its ciphers.
     #
-    # Raises LoadError, naming the gem, when it is not installed.
-    def self.load_gem
+    # It loads only the gem, never `Version4`, so it reports no deprecation, see .installed_format.
+    #
+    # Raises LoadError, naming the gem and what it is needed for, when it is not installed.
+    #
+    # Parameters
+    #   purpose: [String]
+    #     What the gem is needed for, which the message of the LoadError names, such as the keyring of `.encrypted`
+    #     files that wraps data keys with the gem's ciphers.
+    #     Default: ".enc streaming"
+    def self.load_gem(purpose: PURPOSE)
       return if gem_defined?
 
-      Utils.load_soft_dependency("symmetric-encryption", PURPOSE, GEM_FEATURE)
+      Utils.load_soft_dependency("symmetric-encryption", purpose, GEM_FEATURE)
     end
 
     # Returns [Module|nil] the format of `.enc` files of the installed `symmetric-encryption` gem, loading the gem when it
