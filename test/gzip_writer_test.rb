@@ -70,18 +70,17 @@ class GzipWriterTest < Minitest::Test
         end
       end
 
-      # Each of #close and #finish ends the gzip data, as `Zlib::GzipWriter#close` and `#finish` do, but leaves the
-      # output stream open, since it belongs to the caller, and returns nil, rather than the output stream, which the
-      # application would then write to past the end of the gzip data, without compressing.
-      %i[close finish].each do |method|
+      # Each of #close and #finish ends the gzip data at once, as `Zlib::GzipWriter#close` and `#finish` do, and flushes
+      # it to the output stream, which it leaves open, since it belongs to the caller.
+      {close: nil, finish: IOStreams::Gzip::Writer::Output}.each_pair do |method, returned|
         describe "##{method}" do
-          it "ends the gzip data and returns nil, keeping the file of a path complete" do
+          it "ends the gzip data at once, keeping the file of a path complete" do
             Dir.mktmpdir do |dir|
               file_name = File.join(dir, "people.csv.gz")
               result    = IOStreams.path(file_name).writer do |io|
                 io.write("id,name\n")
+                io.public_send(method)
 
-                assert_nil io.public_send(method)
                 assert_predicate io, :closed?
                 # Flushed to the file, as `IO#close` flushes what it holds.
                 assert_equal "id,name\n", Zlib.gunzip(File.binread(file_name))
@@ -107,21 +106,43 @@ class GzipWriterTest < Minitest::Test
             assert_equal ended, output.string
             assert_equal "a", Zlib.gunzip(output.string)
           end
+
+          if returned
+            # As the gem's does, and IOStreams 3.0 did, so that code that asks it what an IO answers keeps working.
+            it "returns the output stream, each time" do
+              Dir.mktmpdir do |dir|
+                IOStreams.path(File.join(dir, "people.csv.gz")).writer do |io|
+                  io.write("id,name\n")
+                  output = io.public_send(method)
+
+                  assert_instance_of returned, output
+                  assert_kind_of Integer, output.fileno
+                  assert_same output, io.public_send(method)
+                end
+              end
+            end
+          else
+            it "returns nil, as IO#close does" do
+              IOStreams.stream(StringIO.new(+"".b)).stream(:gz).writer do |io|
+                assert_nil io.public_send(method)
+                assert_nil io.public_send(method)
+              end
+            end
+          end
         end
       end
 
-      # `#to_io` is the conversion of an object to an IO, such as by `IO.select`, which `Zlib::GzipWriter` answers with
-      # its output stream, where the application would write past the gzip data without compressing.
-      it "is not converted to an IO, since it is not one" do
+      # Like `Zlib::GzipWriter#to_io`, it returns the output stream, where what the application writes is not compressed.
+      it "returns the output stream from the deprecated #to_io" do
         Dir.mktmpdir do |dir|
           file_name = File.join(dir, "people.csv.gz")
           IOStreams.path(file_name).writer do |io|
             io.write("id,name\n")
 
-            refute_respond_to io, :to_io
-            error = assert_raises(NoMethodError) { io.to_io }
-            assert_equal :to_io, error.name
-            assert_nil IO.try_convert(io)
+            assert_respond_to io, :to_io
+            output = assert_deprecated(/gzip_writer_test.rb:\d+: warning: IOStreams: #to_io of a stream that compresses with gzip is deprecated/) { io.to_io }
+            assert_instance_of IOStreams::Gzip::Writer::Output, output
+            assert_kind_of Integer, output.fileno
             io.write("1,Jack\n")
           end
 

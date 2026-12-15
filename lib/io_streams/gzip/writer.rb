@@ -36,7 +36,8 @@ module IOStreams
       #
       # The gzip trailer is written when the block returns, including when it leaves early, such as with `break`, so
       # that what was written is a complete gzip file. It is not written when the block raises, or its thread is killed,
-      # so that the output does not look like a complete file of the partial data, see `IOStreams::AbortableOutput`.
+      # so that the output does not look like a complete file of the partial data, see `IOStreams::AbortableOutput`,
+      # unless the block closed the stream first, which writes it at once, see `Stream#close`.
       def self.stream(output_stream, level: nil)
         check(level: level)
 
@@ -58,9 +59,9 @@ module IOStreams
       # flushes on a timer, or after each batch, writes a gzip file that reads back, and the data flushed reaches the
       # output stream, as it does on every platform, see #flush.
       #
-      # The output stream is never handed to the application, as the gem's writer hands it from `#close`, `#finish` and
-      # `#to_io`, since what the application wrote to it would follow the gzip data without being compressed, which
-      # corrupts the file, and `#close` leaves it open, since it belongs to the caller, see #close and #method_missing.
+      # `#close` leaves the output stream open, since it belongs to the caller, see #close. `#finish` and the deprecated
+      # `#to_io` return the output stream, as the gem's writer does, which the application must not write to, since what
+      # it writes there is not compressed, which corrupts the file, see #finish and #to_io.
       class Stream < Writable::Adapter
         # Parameters
         #   gzip_writer: [Zlib::GzipWriter]
@@ -81,7 +82,10 @@ module IOStreams
         # the stream.
         #
         # Unlike `Zlib::GzipWriter#close`, leaves the output stream open, since it belongs to the caller, as the stream of
-        # the `.bz2` writer does, and returns nil, rather than the output stream.
+        # the `.bz2` writer does, and returns nil, rather than the output stream, which it closed.
+        #
+        # Since it writes the trailer at once, the output holds a complete gzip file of what was written before it, even
+        # when the block then raises.
         def close
           return if closed?
 
@@ -91,10 +95,15 @@ module IOStreams
           nil
         end
 
-        # Like #close, as `Zlib::GzipWriter#finish` is like its `#close`, apart from leaving the output stream open, which
-        # #close does too. Returns nil, rather than the output stream.
+        # Like `Zlib::GzipWriter#finish`: ends the gzip data, as #close does, and returns the output stream, as the gem
+        # does, so that code that asks it what an IO answers, such as `#fileno` or `#fsync` of the file of a path, keeps
+        # working. Can be called again, as #close can, returning the output stream each time.
+        #
+        # Do not write to the output stream it returns: what is written there follows the end of the gzip data without
+        # being compressed, which corrupts the file.
         def finish
           close
+          @output
         end
 
         # Returns [true|false] whether the stream is closed, see #close, also on JRuby, whose `Zlib::GzipWriter#finish`
@@ -139,20 +148,16 @@ module IOStreams
           self
         end
 
-        private
-
-        # Does not answer `#to_io`, see #method_missing.
-        def respond_to_missing?(name, include_private)
-          name != :to_io && super
-        end
-
-        # Raises NoMethodError for `#to_io`, which converts an object to the IO that it is, such as for `IO.select`,
-        # which this stream is not, rather than return the output stream, as `Zlib::GzipWriter#to_io` does. Every other
-        # method is passed on to the gem's writer, see `IOStreams::Writable::Adapter`.
-        def method_missing(name, ...)
-          return super unless name == :to_io
-
-          ::Kernel.raise(::NoMethodError.new("undefined method 'to_io' for an instance of #{self.class}", name, receiver: self))
+        # Deprecated. Like `Zlib::GzipWriter#to_io`: returns the output stream, which the application must not write to,
+        # since what is written there is not compressed, which corrupts the file. `#to_io` converts an object to the IO
+        # that it is, such as for `IO.select`, which neither this stream nor the output stream is.
+        def to_io
+          Deprecation.warn(
+            "#to_io of a stream that compresses with gzip is deprecated, since it returns the stream below the compression, " \
+            "where what is written is not compressed, which corrupts the file. Write to the stream itself instead. " \
+            "IOStreams v4.0 will remove it"
+          )
+          __getobj__.to_io
         end
       end
 

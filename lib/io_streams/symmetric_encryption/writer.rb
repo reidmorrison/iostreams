@@ -37,11 +37,13 @@ module IOStreams
       # Like `SymmetricEncryption::Writer.open`, but does not close the output stream, which belongs to the caller.
       #
       # The data is compressed by the gzip stream, see `IOStreams::Gzip::Writer`, before it is encrypted. The stream
-      # supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`.
+      # supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and its `#close`
+      # ends the data without closing the output stream, see Stream and CompressedStream.
       #
       # The last block of the cipher is written when the block returns, including when it leaves early, such as with
       # `break`. It is not written when the block raises, or its thread is killed, so that the output cannot be
-      # decrypted as a complete file of the partial data.
+      # decrypted as a complete file of the partial data, unless the block closed the stream first, which writes it at
+      # once, see `Stream#close`.
       #
       # Parameters are passed through to `SymmetricEncryption::Writer`, with the same defaults:
       #   compress: [true|false]
@@ -68,19 +70,160 @@ module IOStreams
       #     Whether to encrypt with a random IV, which the header holds.
       #     Default: true
       def self.stream(output_stream, compress: true, version: nil, cipher_name: nil, header: true, random_key: true,
-                      random_iv: true, &block)
+                      random_iv: true, &)
         SymmetricEncryption.load_gem
 
+        output = Output.for(output_stream)
         writer = ::SymmetricEncryption::Writer.new(
-          Output.for(output_stream),
+          output,
           compress: compress, version: version, cipher_name: cipher_name, header: header, random_key: random_key,
           random_iv: random_iv
         )
-        # Its `#flush` returns what the `#flush` of its output stream returns, such as the File of a path, which the
-        # application would then write to without encrypting, see `IOStreams::Writable::FlushReturnsWriter`.
-        writer.extend(Writable::FlushReturnsWriter)
-        Utils.finish_or_abort(finish: -> { writer.close(false) }) do
-          compress ? Gzip::Writer.stream(writer, &block) : block.call(Writable::Adapter.new(writer))
+        (compress ? CompressedStream : Stream).write(writer, output, &)
+      end
+
+      # The stream that the writer yields without compression: the `SymmetricEncryption::Writer`, with the methods of an
+      # IO that write, see `IOStreams::Writable::Adapter`. Its `#close` ends the data, as `IO#close` does, but leaves the
+      # output stream open, since it belongs to the caller, and its `#flush` returns the stream, as `IO#flush` returns
+      # the IO, see #close and #flush. Every other method is that of the stream it holds. With compression, the writer
+      # yields a CompressedStream.
+      class Stream < Writable::Adapter
+        # Yields a new stream that writes to the writer, and ends the encrypted data once the block returns, including
+        # when it leaves early, such as with `break`, after which the stream takes no more data, see #write_data. The
+        # data is not ended when the block raises, or its thread is killed, see `IOStreams::Utils.finish_or_abort`.
+        # Returns the result of the block.
+        #
+        # Parameters
+        #   writer: [SymmetricEncryption::Writer]
+        #     The writer that encrypts.
+        #
+        #   output: [IOStreams::SymmetricEncryption::Writer::Output|IO]
+        #     The output stream that the writer writes to, see `Output.for`.
+        def self.write(writer, output)
+          stream = new(writer, output)
+          Utils.finish_or_abort(finish: -> { stream.__send__(:finish_encryption) }) { yield stream }
+        end
+
+        private_class_method :new
+
+        # Parameters: see .write
+        def initialize(writer, output)
+          super(writer)
+          @writer = writer
+          @output = output
+          @closed = false
+        end
+
+        # Like `IO#flush`: flushes the writer, which flushes the output stream, with the arguments of its `#flush`, and
+        # returns self, as `IO#flush` returns the IO, rather than what the `#flush` of the gem's writer returns, what the
+        # `#flush` of the output stream returns, such as the File of a path, which the application would then write to
+        # without encrypting.
+        def flush(...)
+          @writer.flush(...)
+          self
+        end
+
+        # Like `IO#close`: ends the data, see #end_data, and flushes the output stream, as `IO#close` flushes what it
+        # holds, after which nothing more can be written. Returns nil, as `IO#close` does, and can be called again, which
+        # does nothing once the data has ended, as `IO#close` does nothing once the IO is closed, also when the caller has
+        # closed the output stream since. .write ends the data itself once the block returns, so the block need not
+        # close the stream.
+        #
+        # Unlike `SymmetricEncryption::Writer#close`, leaves the output stream open, since it belongs to the caller. It
+        # takes the argument of the gem's `#close`, `close_child_stream`, as true, false or nil, so that code written for
+        # the gem's writer, which IOStreams 3.0 yielded, keeps working, but leaves the output stream open even when it is
+        # true, which asked the gem's writer to close it, as it did by default. Raises ArgumentError for any other.
+        def close(close_child_stream = false) # rubocop:disable Style/OptionalBooleanParameter -- the gem's argument
+          unless [true, false, nil].include?(close_child_stream)
+            raise(::ArgumentError, "Invalid argument for #close of the stream of the .enc writer: " \
+                                   "#{close_child_stream.inspect}, supply true or false, or none")
+          end
+          return if @closed
+
+          end_data
+          @output.flush
+          nil
+        end
+
+        private
+
+        # Ends the data that the application wrote: the encrypted data, see #finish_encryption.
+        def end_data
+          finish_encryption
+        end
+
+        # Ends the encrypted data, writing the last block of the cipher, after which this stream takes no more data, see
+        # #write_data, when #close closes it, or .write, once its block returns.
+        def finish_encryption
+          @writer.close(false)
+          @closed = true
+        end
+
+        # Raises IOError once the encrypted data has ended, see #finish_encryption, as `IO#write` does once the IO is
+        # closed, since `SymmetricEncryption::Writer#write` would encrypt the data after the last block of the cipher,
+        # which corrupts the file.
+        #
+        # Asks its own state rather than `SymmetricEncryption::Writer#closed?`, which asks the output stream too, which
+        # costs a write several times as much as this check.
+        def write_data(data)
+          raise(::IOError, "closed stream") if @closed
+
+          super
+        end
+      end
+
+      # The stream that the writer yields with compression: the gzip stream that compresses the data before it is
+      # encrypted, see `IOStreams::Gzip::Writer::Stream`. Its `#close` ends the compressed data, then the encrypted
+      # data, see Stream, and its `#flush` flushes the gzip stream. Every other method is that of the gzip stream, such
+      # as `#finish`, which ends only the compression.
+      class CompressedStream < Stream
+        # Yields a new stream that writes to a gzip stream that writes to the writer, see `IOStreams::Gzip::Writer`,
+        # which ends the compressed data once the block returns, after which this method ends the encrypted data through
+        # the stream, see `Stream.write`. Returns the result of the block.
+        #
+        # Parameters: see `Stream.write`
+        def self.write(writer, output)
+          stream = nil
+          Utils.finish_or_abort(finish: -> { stream.__send__(:finish_encryption) }) do
+            Gzip::Writer.stream(writer) { |gzip| yield(stream = new(writer, output, gzip)) }
+          end
+        end
+
+        # Parameters
+        #   writer: [SymmetricEncryption::Writer]
+        #     The writer that encrypts.
+        #
+        #   output: [IOStreams::SymmetricEncryption::Writer::Output|IO]
+        #     The output stream that the writer writes to, see `Output.for`.
+        #
+        #   compressor: [IOStreams::Gzip::Writer::Stream]
+        #     The gzip stream that compresses the data before the writer encrypts it.
+        def initialize(writer, output, compressor)
+          super(writer, output)
+          __setobj__(compressor)
+          @compressor = compressor
+        end
+
+        # Like `IO#write`, see `IOStreams::Writable#write`: the gzip stream writes the objects, as this stream would,
+        # rather than each write passing through the methods of both streams. It raises once the compressed data has
+        # ended, see `IOStreams::Gzip::Writer::Stream`.
+        def write(*objects)
+          @compressor.write(*objects)
+        end
+
+        # Like `IO#flush`: flushes the gzip stream, with the arguments of its `#flush`, which flushes the writer, and
+        # returns self, see `Stream#flush`.
+        def flush(...)
+          @compressor.flush(...)
+          self
+        end
+
+        private
+
+        # Ends the compressed data, then the encrypted data.
+        def end_data
+          @compressor.close
+          super
         end
       end
 

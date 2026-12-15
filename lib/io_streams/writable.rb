@@ -145,17 +145,6 @@ module IOStreams
       text.bytesize >= newline.bytesize && text.byteslice(-newline.bytesize, newline.bytesize).b == newline
     end
 
-    # Makes the `#flush` of the writer of a gem that is extended with it return the writer, as `IO#flush` returns the IO,
-    # which an Adapter then returns itself in place of, see `Adapter#own_result`, so that the application goes on writing
-    # with the stream that it was given, rather than with what the gem's own `#flush` returns. The writer of each format
-    # whose gem returns something else extends its writer with it.
-    module FlushReturnsWriter
-      def flush(...)
-        super
-        self
-      end
-    end
-
     # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, with the methods of Writable that it
     # lacks. Every other method is the writer's own, such as `#flush`, apart from returning self where the writer
     # returns itself, see #own_result.
