@@ -381,6 +381,64 @@ class StreamIOTest < Minitest::Test
         end
       end
 
+      # As an IO is flushed whenever its `#flush` is called, so that code that flushes on a timer, or after each batch,
+      # writes a file that reads back. On MRI the gzip stream, and the `.enc` stream, which compresses with it by default,
+      # wrote a file that could not be read when flushed before the first write, and raised `Zlib::BufError` for a flush
+      # with nothing new to flush, and the `.enc` stream raised `NoMethodError` within a stream without `#flush`.
+      unless WITHOUT_FLUSH.include?(name)
+        # Writes the file named, flushing as the block asks, and then reads it back.
+        flush_and_read = lambda do |dir, file_name, &block|
+          path = IOStreams.path(dir, file_name)
+          path = path.option(name, **writer_options) unless writer_options.empty?
+          path.writer(&block)
+
+          path = IOStreams.path(dir, file_name)
+          path = path.option(name, **reader_options) unless reader_options.empty?
+          path.read
+        end
+
+        it "flushes before anything is written, for the #{name.inspect} stream" do
+          Dir.mktmpdir do |dir|
+            result = flush_and_read.call(dir, "people.#{name}") do |io|
+              io.flush
+              io.puts("id,name")
+              io.puts("1,Jack")
+            end
+
+            assert_equal "id,name\n1,Jack\n", result
+          end
+        end
+
+        it "flushes twice in a row, before anything is written and after, for the #{name.inspect} stream" do
+          Dir.mktmpdir do |dir|
+            result = flush_and_read.call(dir, "people.#{name}") do |io|
+              io.flush
+              io.flush
+              io.puts("id,name")
+              io.flush
+
+              assert_same io, io.flush
+              io.puts("1,Jack")
+            end
+
+            assert_equal "id,name\n1,Jack\n", result
+          end
+        end
+
+        it "flushes within a stream that has no #flush, such as that of a zip entry, for the #{name.inspect} stream" do
+          Dir.mktmpdir do |dir|
+            result = flush_and_read.call(dir, "people.#{name}.zip") do |io|
+              io.puts("id,name")
+
+              assert_same io, io.flush
+              io.puts("1,Jack")
+            end
+
+            assert_equal "id,name\n1,Jack\n", result
+          end
+        end
+      end
+
       # A String that IO#puts writes as it is, rather than as its #to_s.
       let(:subclass) do
         Class.new(String) do
@@ -524,6 +582,21 @@ class StreamIOTest < Minitest::Test
         end
 
         refute_includes File.binread(File.join(dir, "people.csv.enc")), "Jack"
+        assert_equal "id,name\n1,Jack\n", path.read
+      end
+    end
+
+    # `SymmetricEncryption::Writer#flush` calls the `#flush` of the stream below it without asking whether it has one.
+    it "flushes an uncompressed :enc stream within a stream that has no #flush, such as that of a zip entry" do
+      Dir.mktmpdir do |dir|
+        path = IOStreams.path(dir, "people.csv.enc.zip")
+        path.option(:enc, compress: false).writer do |io|
+          io.puts("id,name")
+
+          assert_same io, io.flush
+          io.puts("1,Jack")
+        end
+
         assert_equal "id,name\n1,Jack\n", path.read
       end
     end

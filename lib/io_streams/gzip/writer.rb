@@ -29,7 +29,7 @@ module IOStreams
       #     Default: Zlib::DEFAULT_COMPRESSION
       #
       # The stream supplied to the block is the `Zlib::GzipWriter`, with the methods of an IO that write, see
-      # `IOStreams::Writable`, since on JRuby its `#write` takes only one argument.
+      # `IOStreams::Writable`, since on JRuby its `#write` takes only one argument, and a `#flush` of its own, see Stream.
       #
       # The output stream is not closed, since it belongs to the caller.
       #
@@ -40,15 +40,66 @@ module IOStreams
         check(level: level)
 
         output = AbortableOutput.new(output_stream)
-        # Its `#flush` returns nil on JRuby, rather than the writer, see `IOStreams::Writable::FlushReturnsWriter`.
-        io     = ::Zlib::GzipWriter.new(output, level).extend(Writable::FlushReturnsWriter)
+        io     = ::Zlib::GzipWriter.new(output, level)
         # Unlike #close, #finish does not close the output stream.
         finish = -> { io.finish unless io.closed? }
         abort  = lambda do
           output.discard
           finish.call
         end
-        Utils.finish_or_abort(finish: finish, abort: abort) { yield(Writable::Adapter.new(io)) }
+        Utils.finish_or_abort(finish: finish, abort: abort) { yield(Stream.new(io, output)) }
+      end
+
+      # The stream that the writer yields: the `Zlib::GzipWriter`, with the methods of an IO that write, see
+      # `IOStreams::Writable::Adapter`, whose `#flush` can be called at any time, as `IO#flush` can, so that code that
+      # flushes on a timer, or after each batch, writes a gzip file that reads back, and the data flushed reaches the
+      # output stream, as it does on every platform, see #flush.
+      class Stream < Writable::Adapter
+        # Parameters
+        #   gzip_writer: [Zlib::GzipWriter]
+        #     The writer that compresses.
+        #
+        #   output: [IOStreams::AbortableOutput]
+        #     The output stream that the gzip writer writes to, which flushes the stream below it only when that has
+        #     `#flush`.
+        def initialize(gzip_writer, output)
+          super(gzip_writer)
+          @output = output
+        end
+
+        # Like `Zlib::GzipWriter#flush`: writes what was written so far to the output stream, compressed, flushing it
+        # with the flush of zlib supplied, `Zlib::SYNC_FLUSH` by default, and flushes the output stream. Returns self, as
+        # `IO#flush` returns the IO, rather than what the `#flush` of the gem returns, the gem's writer, or nil on JRuby.
+        #
+        # Where the gem cannot flush at any time, or does not flush the output stream:
+        #
+        # * On MRI, before anything is written, the gem writes what it flushes ahead of the gzip header, which it writes
+        #   with the first write, so that the file cannot be read. So an empty write writes the header first, which
+        #   writes nothing else, apart from a flush in sync mode, see below. On JRuby it writes nothing.
+        #
+        # * On MRI, the gem raises `Zlib::BufError` when nothing was written since a flush that went as far, since zlib's
+        #   deflate returns `Z_BUF_ERROR` when it cannot make progress, which, for a flush, which supplies deflate no
+        #   input, and room in its output buffer, which the gem makes, is only when it has nothing to flush: such as two
+        #   flushes in a row, a `Zlib::SYNC_FLUSH` after a `Zlib::FULL_FLUSH`, or a flush after a write in sync mode,
+        #   `#sync=`, which flushes after each write, as the empty write does. It raises before it writes to the output
+        #   stream, or flushes it, so the rest of the flush is asked of the gem without deflate, with `Zlib::NO_FLUSH`,
+        #   which writes what deflate gave it, nothing, and flushes the output stream. A `Zlib::BufError` that the
+        #   output stream raises is not hidden, since its `#flush`, called once more, raises it again, as that of a
+        #   gzip writer with nothing to flush does.
+        #
+        # * On JRuby, the gem writes what it flushes to the output stream, but does not flush it, so that it can stay in
+        #   the buffer of a File, so the output stream is flushed here.
+        def flush(flush = ::Zlib::SYNC_FLUSH)
+          gzip_writer = __getobj__
+          begin
+            gzip_writer.write("") if gzip_writer.pos.zero?
+            gzip_writer.flush(flush)
+          rescue ::Zlib::BufError
+            gzip_writer.flush(::Zlib::NO_FLUSH)
+          end
+          @output.flush if defined?(::JRuby)
+          self
+        end
       end
     end
   end

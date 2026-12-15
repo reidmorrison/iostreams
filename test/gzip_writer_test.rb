@@ -69,6 +69,80 @@ class GzipWriterTest < Minitest::Test
           refute_respond_to io, :path
         end
       end
+
+      # test/stream_io_test.rb checks that the stream flushes before anything is written, and twice in a row, for every
+      # stream.
+      describe "#flush" do
+        # An output stream that counts its flushes, and raises the supplied exception from #flush, if any.
+        let :output do
+          Class.new(StringIO) do
+            attr_reader :flushes
+            attr_accessor :failure
+
+            def flush
+              @flushes = (@flushes || 0) + 1
+              raise(failure) if failure
+
+              self
+            end
+          end.new(+"".b)
+        end
+
+        it "flushes the output stream each time, also with nothing new to flush" do
+          IOStreams.stream(output).stream(:gz).writer do |io|
+            io.write("a")
+            io.flush
+            io.flush
+            io.flush(Zlib::FULL_FLUSH)
+            io.flush
+          end
+
+          assert_equal 4, output.flushes
+          assert_equal "a", Zlib.gunzip(output.string)
+        end
+
+        # Which on JRuby `Zlib::GzipWriter#flush` does not, leaving what it flushes in the buffer of the File.
+        it "flushes what was written so far to the file of a path" do
+          Dir.mktmpdir do |dir|
+            file_name = File.join(dir, "people.csv.gz")
+            IOStreams.path(file_name).writer do |io|
+              io.write("id,name\n")
+              io.flush
+
+              # The gzip data so far, without its trailer.
+              assert_equal "id,name\n", Zlib::Inflate.new(Zlib::MAX_WBITS + 32).inflate(File.binread(file_name))
+              io.write("1,Jack\n")
+            end
+
+            assert_equal "id,name\n1,Jack\n", Zlib.gunzip(File.binread(file_name))
+          end
+        end
+
+        it "flushes in sync mode, which flushes after each write" do
+          IOStreams.stream(output).stream(:gz).writer do |io|
+            io.sync = true
+            io.flush
+            io.write("a")
+            io.flush
+            io.flush
+          end
+
+          assert_equal "a", Zlib.gunzip(output.string)
+        end
+
+        # It is not taken for one that the gzip stream raises when it has nothing new to flush.
+        it "raises Zlib::BufError that the output stream raises from its #flush" do
+          output.failure = Zlib::BufError.new("the output stream")
+          error          = assert_raises(Zlib::BufError) do
+            IOStreams.stream(output).stream(:gz).writer do |io|
+              io.write("a")
+              io.flush
+            end
+          end
+
+          assert_equal "the output stream", error.message
+        end
+      end
     end
 
     describe ".check" do
