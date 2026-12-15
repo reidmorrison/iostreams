@@ -40,7 +40,8 @@ module IOStreams
         check(level: level)
 
         output = AbortableOutput.new(output_stream)
-        io     = ::Zlib::GzipWriter.new(output, level)
+        # Its `#flush` returns nil on JRuby, rather than the writer, see `IOStreams::Writable::FlushReturnsWriter`.
+        io     = ::Zlib::GzipWriter.new(output, level).extend(Writable::FlushReturnsWriter)
         # Unlike #close, #finish does not close the output stream.
         finish = -> { io.finish unless io.closed? }
         abort  = lambda do

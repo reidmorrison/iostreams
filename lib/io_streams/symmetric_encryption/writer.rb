@@ -5,17 +5,6 @@ require "stringio"
 module IOStreams
   module SymmetricEncryption
     class Writer < IOStreams::Writer
-      # Makes the `#flush` of the writer of the gem return the writer, as `IO#flush` returns the IO, which
-      # `IOStreams::Writable::Adapter` then returns itself in place of, rather than what the `#flush` of the output stream
-      # below the writer returns, as `SymmetricEncryption::Writer#flush` does, such as the File of a path, which the
-      # application would then write to without encrypting.
-      module FlushReturnsWriter
-        def flush
-          super
-          self
-        end
-      end
-
       def self.option_names
         %i[compress version cipher_name header random_key random_iv]
       end
@@ -89,8 +78,11 @@ module IOStreams
           compress: compress, version: version, cipher_name: cipher_name, header: header, random_key: random_key,
           random_iv: random_iv
         )
+        # Its `#flush` returns what the `#flush` of the output stream returns, such as the File of a path, which the
+        # application would then write to without encrypting, see `IOStreams::Writable::FlushReturnsWriter`.
+        writer.extend(Writable::FlushReturnsWriter)
         Utils.finish_or_abort(finish: -> { writer.close(false) }) do
-          compress ? Gzip::Writer.stream(writer, &block) : block.call(Writable::Adapter.new(writer.extend(FlushReturnsWriter)))
+          compress ? Gzip::Writer.stream(writer, &block) : block.call(Writable::Adapter.new(writer))
         end
       end
     end
