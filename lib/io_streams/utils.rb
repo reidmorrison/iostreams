@@ -90,9 +90,10 @@ module IOStreams
 
     # Lazy load dependent gem so that it remains a soft dependency.
     #
-    # `require` does nothing once the gem is loaded, so call it before each use, rather than only when the module of the
-    # gem, such as `SymmetricEncryption`, is not defined: the version file of the gem defines that module without the
-    # rest of the gem, and Bundler loads it to evaluate the gemspec of a gem from a `path:` or `git:` source.
+    # A caller that loads the gem only when it is missing checks for a class or method of the gem, never its module
+    # alone, which the version file of the gem defines without the rest, such as when Bundler evaluates the gemspec of a
+    # gem from a `path:` or `git:` source. It checks rather than call this each time, since `require` in a Ractor other
+    # than the main one waits for the main Ractor, even for a gem that is loaded.
     def self.load_soft_dependency(gem_name, stream_type, require_name = gem_name)
       require require_name
     rescue LoadError => e

@@ -326,19 +326,15 @@ module Paths
     end
 
     module StubNetSFTP
-      # Replaces Net::SFTP with the supplied stand-in while the block runs, then restores the real Net::SFTP, so that the
-      # tests against a live server still work when they run afterwards. Loads net-sftp first, since the path requires it
-      # before each use, which would otherwise load it into the stand-in.
+      # Replaces Net::SFTP with the supplied stand-in while the block runs, then restores the real Net::SFTP when it
+      # was loaded, so that the tests against a live server still work when they run afterwards.
       def self.replace(stub_sftp)
-        require "net/sftp"
-        original = Net.send(:remove_const, :SFTP)
-        begin
-          Net.const_set(:SFTP, stub_sftp)
-          yield
-        ensure
-          Net.send(:remove_const, :SFTP)
-          Net.const_set(:SFTP, original)
-        end
+        original = Net.send(:remove_const, :SFTP) if defined?(Net::SFTP)
+        Net.const_set(:SFTP, stub_sftp)
+        yield
+      ensure
+        Net.send(:remove_const, :SFTP)
+        Net.const_set(:SFTP, original) if original
       end
     end
 

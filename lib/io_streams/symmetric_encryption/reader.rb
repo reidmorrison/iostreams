@@ -40,7 +40,10 @@ module IOStreams
       # Raises `IOStreams::Errors::StreamFailure`, tagged the same way, for empty data, which the writer never writes,
       # since encrypting no data still writes the header, or a block of padding.
       def self.stream(input_stream, buffer_size: 16_384, version: nil, &block)
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming")
+        # Loads the gem unless its reader is defined, as `symmetric_encryption/core` defines it, rather than its module,
+        # which its version file defines alone, or each time, since `require` in another Ractor waits for the main one,
+        # see `Utils.load_soft_dependency`.
+        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption::Reader)
 
         begin
           input      = Input.new(input_stream)

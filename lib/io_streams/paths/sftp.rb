@@ -403,7 +403,10 @@ module IOStreams
       # Returns the result of the block.
       def with_net_sftp(capability)
         authorize!
-        Utils.load_soft_dependency("net-sftp", capability, "net/sftp")
+        # Loads net-sftp unless `Net::SFTP.start` is defined, rather than its module, which its version file defines
+        # alone, or each time, since `require` in another Ractor waits for the main one, see
+        # `Utils.load_soft_dependency`. So a stand-in for Net::SFTP that defines `.start`, such as in a test, is used.
+        Utils.load_soft_dependency("net-sftp", capability, "net/sftp") unless defined?(::Net::SFTP.start)
 
         result    = nil
         connected = false
