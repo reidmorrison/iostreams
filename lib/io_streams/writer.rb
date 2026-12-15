@@ -36,6 +36,54 @@ module IOStreams
       []
     end
 
+    # Yields, then finishes the output by calling `finish`, such as to write the end of the compressed data without
+    # closing the output stream, once the block returns, including when it leaves early, such as with `break`, `return`
+    # or `throw`, which keeps what was written so far. Calls `abort` instead, when given, such as to discard what was
+    # written, when the block raises any exception, including one that is not a `StandardError`, such as `Interrupt`
+    # or the one that `Timeout.timeout` raises, or when its thread is killed while it runs, which raises nothing, since
+    # then what was written is not complete. Only one of them is called, once.
+    #
+    # A thread that was already being killed when the block began, such as one whose `ensure` block writes a file as it
+    # stops, cannot be killed again, so its block runs to its end, and the output is finished.
+    #
+    # A writer calls it on itself within its `.stream`, around the `yield` of the stream that the block writes, so
+    # that a path keeps a complete file when the block leaves early, and removes the file when the block fails:
+    #
+    #   def self.stream(output_stream, level: 6)
+    #     compressor = MyXzLibrary::Compressor.new(output_stream, level: level)
+    #     finish_or_abort(finish: -> { compressor.finish }) do
+    #       yield(compressor)
+    #     end
+    #   end
+    #
+    # Parameters:
+    #   finish: [Proc]
+    #     Called with no arguments once the block returns. An exception that it raises is raised to the caller, and
+    #     `abort` is not called.
+    #   abort: [Proc]
+    #     Called with no arguments, instead of `finish`, when the block raises, or its thread is killed. An exception
+    #     that it raises replaces the one that the block raised, so keep it from raising.
+    #     Default: nil, nothing is called.
+    #
+    # Returns the result of the block.
+    #
+    # Raises ArgumentError before the block runs when `finish` or `abort` does not respond to `#call`, or there is no
+    # block, rather than when the output would be finished or discarded.
+    #
+    # It is a private class method, which a writer calls on itself, since the writer knows how to finish or discard its
+    # own output, while when to do which is the rule of IOStreams. It is not one that others call on a writer, and a
+    # private method can be made public later, while a public one stays public.
+    def self.finish_or_abort(finish:, abort: nil, &block)
+      raise(ArgumentError, "#{self}.finish_or_abort needs a block that writes the output") unless block
+      raise(ArgumentError, "finish: must respond to #call: #{finish.inspect}") unless finish.respond_to?(:call)
+      unless abort.nil? || abort.respond_to?(:call)
+        raise(ArgumentError, "abort: must be nil or respond to #call: #{abort.inspect}")
+      end
+
+      Utils.finish_or_abort(finish: finish, abort: abort, &block)
+    end
+    private_class_method :finish_or_abort
+
     # When a Writer does not support streams, it writes to a local temp file, which is then copied to the stream
     # once the writer has completed, so that the stream never holds partial output when the writer fails.
     #

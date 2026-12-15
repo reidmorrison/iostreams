@@ -644,6 +644,9 @@ module IOStreams
     # A thread that was already being killed when the block started, such as one whose `ensure` block writes a file as
     # it stops, cannot be killed again, see .thread_aborting?, so the block ran to its end, and is finished.
     #
+    # The writer of a format that an application registers, which cannot call this internal method, calls
+    # `IOStreams::Writer.finish_or_abort`, which calls it.
+    #
     # Returns the result of the block.
     def self.finish_or_abort(finish: nil, abort: nil)
       aborting = thread_aborting?
