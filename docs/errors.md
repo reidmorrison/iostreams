@@ -71,7 +71,8 @@ end
 ~~~
 
 The same rescue handles a file that is damaged, cut short, or not what its file name says at all, whether `IMPORT_PATH` is
-`orders.csv.gz`, `orders.csv.bz2`, `orders.csv.zst`, `orders.zip`, `orders.csv.enc`, `orders.csv.pgp` or `orders.xlsx`.
+`orders.csv.gz`, `orders.csv.bz2`, `orders.csv.zst`, `orders.zip`, `orders.csv.encrypted`, `orders.csv.enc`,
+`orders.csv.pgp` or `orders.xlsx`.
 
 Rescuing the exception of one gem only works for that stream:
 
@@ -163,7 +164,8 @@ The kinds of failure are modules that tag the exception that the storage, or the
     file named by `entry_file_name`, or without any file at all.
   * `IOStreams::Errors::MissingKey`: a key that reading the data needs is missing, or cannot be used: the secret key
     that decrypts a PGP file is not in the keyring, or its passphrase is missing or wrong, the public key that checks
-    its signature is not in the keyring, or the cipher of the version that encrypted an `.enc` file is not configured.
+    its signature is not in the keyring, no registered keyring unwraps a data key of an `.encrypted` file, or the
+    cipher of the version that encrypted an `.enc` file is not configured.
 
 A failure of the storage is never a failure of a stream, so rescuing `NotFound` does not rescue a zip file without
 the file to read, which reading again will not fix.
@@ -331,6 +333,7 @@ The exception that each stream raises when it cannot read the data, which is tag
 | `.bz2` | `Bzip2::FFI::Error::DataError`, such as its `MagicDataError`, or `Bzip2::FFI::Error::UnexpectedEofError`, or `IOStreams::Errors::StreamFailure` for empty data | Never | Never |
 | `.zst` | `RuntimeError` | Never | Never |
 | `.zip` | `IOStreams::Errors::StreamFailure` for a file whose size or CRC32 is not the one that the zip file records. For a file that is not a zip file, or data that cannot be decompressed, `Zip::Error` from rubyzip on MRI, such as `Zip::DecompressionError`, or, from rubyzip 3.7, `NoMethodError`, `TypeError` or `ArgumentError` for a zip file whose end record is cut short, and `IOStreams::Errors::StreamFailure` on JRuby, which reads zip files with Java | `IOStreams::Errors::StreamFailure` | Never |
+| `.encrypted` | `IOStreams::Errors::StreamFailure` for data that is not `.encrypted` data, is changed, damaged or cut short, or has more data after its final frame, whose encryption context lacks a pair that the `context` option requires, or that uses a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys | Never | `IOStreams::Errors::StreamFailure` when no keyring unwraps any of the file's data keys, naming the key of each one |
 | `.enc` | `OpenSSL::Cipher::CipherError`, or the exceptions of `.gz` for compressed data, or `IOStreams::Errors::StreamFailure` for empty data | Never | `SymmetricEncryption::CipherError` for a version of the cipher that is not configured |
 | `.xlsx`, `.xlsm` | `IOStreams::Errors::StreamFailure` for a workbook of Excel 97-2003 (`.xls`) or one protected by a password, whose message says so; `Zip::Error` from rubyzip, which opens the spreadsheet, for any other file that is not a zip file; `IOStreams::Errors::StreamFailure` tagged as `MissingEntry` for a `sheet_name` that no worksheet has; or `IOStreams::Errors::StreamFailure` for a zip file without the parts of a spreadsheet, a part whose size or CRC32 is not the one that the spreadsheet records, a part whose XML is not well formed, is not UTF-8, or declares a document type, or a cell after Excel's last column, XFD | Never | Never |
 | `.pgp`, `.gpg` | `IOStreams::Pgp::Failure` for data that is not PGP data, is cut short, including a signature that is cut short, which gpg itself does not report, or was changed, such as integrity protection or a signature that does not match it, or for data without integrity protection, unless `ignore_mdc_error: true` is supplied | Never | `IOStreams::Pgp::Failure` for a secret key that is not in the keyring, a passphrase that is missing or wrong, or the public key of a signature that is not in the keyring |
@@ -498,6 +501,11 @@ also rescue an attempt to access a path that the application does not allow, suc
   you supply, such as a `Zlib::GzipFile::Error` from another gzip file that it reads, is not tagged.
 * The failure of a stream that reads another stream keeps its tag. For example, data that cannot be decrypted within
   `orders.csv.gz.enc` raises the exception of `.enc`, which the gzip stream reading it does not tag again.
+* An `.encrypted` file names the key that wraps each of its data keys, so a file whose key no registered keyring
+  holds raises `MissingKey`, as does a keyring of the right name with other key material, since the data key does
+  not unwrap with it. A changed wrapped data key cannot be told apart from other key material, so a file whose
+  wrapped data keys of the registered keyrings, or whose encryption context, was changed also raises `MissingKey`,
+  while a change anywhere else in the file raises `Corrupt`.
 * A key for `.enc` that is not the one that the data was encrypted with also raises `Corrupt`, since the cipher
   cannot tell it apart from corrupt data, while a version of the cipher that is not configured raises `MissingKey`.
   For PGP, gpg tells them apart: a session key that does not decrypt with the key that it names is a damaged packet,

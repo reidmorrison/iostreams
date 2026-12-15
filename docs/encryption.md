@@ -1,0 +1,404 @@
+---
+layout: default
+title: Encryption
+heading: Encrypted Files with AES-256-GCM
+description: >-
+  Encrypting your own files with .encrypted: AES-256-GCM in frames, a new data key for every file, keyrings that
+  wrap it, naming and rotating keys, the encryption context, and files compatible with the AWS Encryption SDK.
+---
+
+**Contents**
+
+* TOC
+{:toc}
+
+A file named `.encrypted` is encrypted with AES-256-GCM, in frames that are each authenticated, with a new random data
+key for every file. IOStreams generates the data key, and a keyring that your application registers wraps it with a
+key of yours, such as a key kept in a secrets manager. The wrapped data key is stored in the file's header, so nothing
+is stored for a file outside the file itself, and only a holder of your key can read it.
+
+`.encrypted` files are compatible with the AWS Encryption SDK, so a program in another language can decrypt a file
+that IOStreams wrote, and IOStreams can read a file that it encrypted, see
+[Other languages and the AWS Encryption CLI](#other-languages-and-the-aws-encryption-cli). No gem is needed: Ruby's
+`openssl` encrypts on MRI, and the JDK on JRuby.
+
+## Quick start
+
+A raw AES keyring wraps each file's data key with an AES key of 256 bits. Generate the key once, and keep it where your
+application keeps its other secrets, such as a secrets manager or an environment variable:
+
+~~~ruby
+IOStreams.generate_key
+# => "IvVKr6HNyf/7FLosOfwlOYDMCTZLKYZ8SGchYCJw0+Q="
+~~~
+
+As your application starts, such as in `config/initializers/iostreams.rb` in a Rails application, register a keyring
+of that key as `:default`, the keyring that writes files:
+
+~~~ruby
+keyring = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
+IOStreams.register_keyring(:default, keyring)
+~~~
+
+Then name a file `.encrypted`, and read and write it as any other file:
+
+~~~ruby
+IOStreams.path("people.csv.encrypted").writer(:hash) do |io|
+  io << {"name" => "Jack Jones", "login" => "jjones"}
+  io << {"name" => "Jill Smith", "login" => "jsmith"}
+end
+
+IOStreams.path("people.csv.encrypted").each(:hash) do |record|
+  p record
+end
+# => {"name" => "Jack Jones", "login" => "jjones"}
+# => {"name" => "Jill Smith", "login" => "jsmith"}
+~~~
+
+Encrypted data does not compress, so to compress a file as well, name it `.gz.encrypted`, which compresses the data
+before it is encrypted. A path on any store works the same way:
+
+~~~ruby
+IOStreams.path("s3://my-bucket/exports/people.csv.gz.encrypted").writer(:hash) do |io|
+  io << {"name" => "Jack Jones", "login" => "jjones"}
+end
+~~~
+
+The file is encrypted as it is written, a frame of 64 KiB at a time, so a file of any size is encrypted and decrypted
+without holding it in memory, and its plaintext is never written to the store.
+
+## Choosing encryption
+
+| You need to | Use |
+|-------------|-----|
+| Encrypt your own files, with keys in KMS or a secrets store | `.encrypted` |
+| Exchange files with a partner who uses PGP keys | [`.pgp`](pgp) |
+| Read files written by Symmetric Encryption | [`.enc`](extensions#symmetric-encryption) |
+
+`.encrypted` uses one key of yours to encrypt and to decrypt, so it suits files that your own applications write and
+read. A partner who should be able to read a file, but not to hold your key, needs public-key encryption, which PGP
+provides: you encrypt with their public key, and only their private key decrypts it.
+
+## Keyrings
+
+A keyring holds a key of your application's, and wraps each file's data key with it. Several keyrings can wrap the same
+data key, and any one of them then reads the file. IOStreams has these types of keyring built in, which
+`IOStreams.keyring` makes:
+
+| Type | Wraps the data key with | Read in other languages by |
+|------|-------------------------|----------------------------|
+| `:raw_aes` | An AES key of 256 bits that you keep, see [Raw AES keyrings](#raw-aes-keyrings) | Every AWS Encryption SDK, with a Raw AES keyring of the same namespace, name and key |
+
+Register each keyring under a name once, as your application starts:
+
+~~~ruby
+IOStreams.register_keyring(:default, keyring)
+~~~
+
+Writing a file uses the keyring registered as `:default`, unless the `keyring` option names others, and reading a file
+asks every registered keyring, unless the `keyring` option names some, see [Options](#options). Registering a keyring
+under a name that is already registered replaces it.
+
+### Raw AES keyrings
+
+A raw AES keyring wraps the data key with AES-256-GCM and a key that you supply, and works anywhere, with no service to
+call:
+
+~~~ruby
+keyring = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
+~~~
+
+* `namespace` says whose key it is, such as your company or application. It cannot start with `aws-kms`, which the
+  AWS Encryption SDK reserves for AWS KMS keys.
+* `name` is the identity of the key, which every file that it wraps a data key for records, so that a reader finds the
+  key by it. Give each new key a new name, such as one with the date, see
+  [Naming and rotating keys](#naming-and-rotating-keys).
+* `key` is the Base64 text of 32 random bytes, which `IOStreams.generate_key` returns. Anything else, such as a
+  password, or the Base64 text of a key of 128 or 192 bits, raises `ArgumentError`:
+
+~~~ruby
+IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: "secret")
+# ArgumentError: The key of a raw AES keyring must be the Base64 text of 32 random bytes, such as
+#   IOStreams.generate_key returns, not text that is not Base64
+~~~
+
+A keyring never shows its key, so it is safe to log, and a raw AES keyring is frozen:
+
+~~~ruby
+keyring.inspect
+# => "#<IOStreams::Encrypted::Keyrings::RawAes namespace=\"acme\" name=\"files-2026-12\">"
+~~~
+
+Keep the key itself out of the source code and the logs, as you would a database password.
+
+### Several keyrings on one file
+
+To let another key read a file as well, such as a key that an archive or an auditor holds, register a keyring of it,
+and name both keyrings when writing:
+
+~~~ruby
+archive = IOStreams.keyring(:raw_aes, namespace: "acme", name: "archive-2026-12", key: ENV.fetch("ARCHIVE_KEY"))
+IOStreams.register_keyring(:archive, archive)
+
+path = IOStreams.path("people.csv.encrypted")
+path.option(:encrypted, keyring: [:default, :archive])
+path.writer(:hash) do |io|
+  io << {"name" => "Jack Jones", "login" => "jjones"}
+end
+~~~
+
+Each keyring wraps the same data key, and the file holds each wrapped copy, so a reader with either keyring reads the
+file. A file can hold at most 16 wrapped data keys.
+
+### Choosing the keyrings that read a file
+
+By default, reading a file asks every registered keyring. Each wrapped data key in the file names the key that wrapped
+it, so each keyring unwraps only a data key of its own key, and keys are never tried in turn. To read a file with only
+some of them, name them with the `keyring` option:
+
+~~~ruby
+IOStreams.path("people.csv.encrypted").option(:encrypted, keyring: :archive).read
+~~~
+
+### Writing a keyring
+
+A keyring is any object that answers `#wrap` and `#unwrap`, so a keyring of another key service, such as Google Cloud
+KMS, Azure Key Vault or HashiCorp Vault, takes a few lines in your application:
+
+* `#wrap(data_key, context)` receives the file's data key, 32 bytes, and its encryption context, and returns an
+  `IOStreams::Encrypted::WrappedKey` that holds the data key as the keyring wrapped it, with a provider ID and provider
+  information that identify the key that wrapped it.
+* `#unwrap(wrapped_keys, context)` receives the wrapped data keys of a file, each an `IOStreams::Encrypted::WrappedKey`,
+  and its encryption context, and returns the data key of the first one that it wrapped and can unwrap, or `nil` when
+  none of them is its own, or when its key does not unwrap it.
+
+The encryption context answers `#to_h` with its pairs, and `#serialize` with the bytes that the file holds, which a
+keyring can authenticate with the data key, as a raw AES keyring does. For example, a keyring of a key service whose
+client encrypts and decrypts a small value with a named key:
+
+~~~ruby
+class KeyServiceKeyring
+  PROVIDER_ID = "acme-key-service"
+
+  def initialize(client:, key_name:)
+    @client   = client
+    @key_name = key_name
+  end
+
+  def wrap(data_key, context)
+    ciphertext = @client.encrypt(key_name: @key_name, plaintext: data_key, associated_data: context.serialize)
+    IOStreams::Encrypted::WrappedKey.new(provider_id: PROVIDER_ID, provider_info: @key_name, ciphertext: ciphertext)
+  end
+
+  def unwrap(wrapped_keys, context)
+    wrapped_keys.each do |wrapped_key|
+      next unless wrapped_key.provider_id == PROVIDER_ID && wrapped_key.provider_info == @key_name.b
+
+      return @client.decrypt(key_name: @key_name, ciphertext: wrapped_key.ciphertext, associated_data: context.serialize)
+    end
+    nil
+  end
+end
+
+IOStreams.register_keyring(:default, KeyServiceKeyring.new(client: key_service, key_name: "files-2026-12"))
+~~~
+
+Choose a provider ID of your own, which no other keyring uses. A program in another language reads the file when it
+has a keyring that unwraps the same way.
+
+## Options
+
+Set options with `#option`, as for any other stream:
+
+~~~ruby
+path = IOStreams.path("people.csv.encrypted")
+path.option(:encrypted, keyring: [:default, :archive], context: {"tenant" => "42"})
+~~~
+
+| Option | When | Default | Description |
+|--------|------|---------|-------------|
+| `keyring` | Both | Writing: `:default`. Reading: every registered keyring | The name of a registered keyring, an Array of names, or a keyring itself. `Path#to_h` stores a name as its text, while a keyring itself raises `ArgumentError` there, since it holds a key. |
+| `context` | Both | `{}` | Writing: pairs of text that the file holds, authenticated with it, and passed to each keyring. Reading: pairs that the file must hold, or reading raises `Corrupt`. See [Encryption context](#encryption-context). |
+| `frame_length` | Writing | 65,536, 64 KiB | The bytes of plaintext in each frame, from 1 to 16 MiB. Every reader of the format reads any frame length. |
+
+A setting that is not valid, such as a keyring name that is not registered, raises `ArgumentError` before the file is
+opened, so an existing file is never replaced:
+
+~~~ruby
+IOStreams.path("people.csv.encrypted").option(:encrypted, keyring: :archive).write("name,login\n")
+# ArgumentError: No keyring is registered as :archive: register one with
+#   IOStreams.register_keyring(:archive, keyring). Registered: :default.
+~~~
+
+## Naming and rotating keys
+
+### Naming keyrings
+
+A keyring has two names, which change for different reasons:
+
+| Name | Example | Chosen by | Stored | Changes |
+|------|---------|-----------|--------|---------|
+| The name it is registered as | `:default`, `:archive`, `:partner_acme` | Your application, in each environment | In your application's configuration, and as text by `Path#to_h`, never in a file | Freely: it says which keyring writes for a purpose |
+| The identity of its key | Raw AES: namespace `"acme"` and name `"files-2026-12"` | You, for each key | In every file, beside the wrapped data key | Never: every reader, in any language, finds the key by it |
+
+* **A registered name describes a purpose,** never a key, so code and stored path settings name `:default` or
+  `:archive`, and rotating a key changes configuration, not code.
+* **A key's identity names one key for good.** Never give new key material an old name: include the date or a
+  version, such as `files-2026-12`. A keyring of the right name with the wrong key cannot unwrap the data key, so
+  reading raises `MissingKey`.
+
+### Rotating a raw AES key
+
+Rotating to a new key takes two deploys, since a server that lacks the new key cannot read the files written with it:
+
+1. **Add:** register the new key under a second name, such as `:next`, on every server. Every server can now read
+   files wrapped with either key, since reading asks every registered keyring.
+2. **Promote:** register the new key as `:default`, and the old one under another name, such as `:previous`. New files
+   are now written with the new key.
+3. **Move old files, or not:** copying a file to a new `.encrypted` file encrypts it again with the new key. A file
+   that is left alone stays readable while its old key is registered.
+4. **Retire:** once no file needs the old key, stop registering it, and delete it from the secrets store.
+
+~~~ruby
+# Step 1: every server reads files wrapped with either key
+old_key = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2025-06", key: ENV.fetch("FILES_KEY_2025_06"))
+new_key = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY_2026_12"))
+IOStreams.register_keyring(:default, old_key)
+IOStreams.register_keyring(:next, new_key)
+
+# Step 2: new files use the new key, and old files still read
+IOStreams.register_keyring(:default, new_key)
+IOStreams.register_keyring(:previous, old_key)
+~~~
+
+Each keyring holds one key, so moving a file to a new key in step 3 is a copy:
+
+~~~ruby
+IOStreams.path("archive/people.csv.encrypted").copy_from(IOStreams.path("old/people.csv.encrypted"))
+~~~
+
+## Encryption context
+
+The encryption context is a set of pairs of text that a file holds, such as the tenant it belongs to or what it is for.
+It is not secret: the header holds it unencrypted, so never put a secret or personal data in it. It is authenticated
+with the file, so it cannot be changed without the file failing to read, and it is passed to each keyring, which a raw
+AES keyring authenticates with the wrapped data key.
+
+Supply it when writing:
+
+~~~ruby
+path = IOStreams.path("exports/tenant-42/people.csv.encrypted")
+path.option(:encrypted, context: {"tenant" => "42", "purpose" => "export"})
+path.write("name,login\nJack Jones,jjones\n")
+~~~
+
+When reading, the `context` option names the pairs that the file must hold. A file that lacks one, or holds another
+value for it, raises `IOStreams::Errors::Corrupt`, naming the pair:
+
+~~~ruby
+path = IOStreams.path("exports/tenant-42/people.csv.encrypted")
+path.option(:encrypted, context: {"tenant" => "7"})
+path.read
+# IOStreams::Errors::StreamFailure: The encryption context of the encrypted data holds "tenant" => "42",
+#   where reading requires "tenant" => "7"
+~~~
+
+This binds a file to its purpose: every file encrypted with the same key reads with that key, so without a context
+that the reader requires, a file could be swapped for another one encrypted with the same key, such as another
+tenant's file, or an older copy of the same file. Requiring the pairs that a file must hold, such as its tenant or
+date, rejects a file that was swapped.
+
+Keys that start with `aws-crypto-` are reserved for the AWS Encryption SDK, so writing with one raises
+`ArgumentError`.
+
+## Other languages and the AWS Encryption CLI
+
+`.encrypted` files are compatible with the AWS Encryption SDK: IOStreams reads and writes version 2 of its
+[message format](https://github.com/awslabs/aws-encryption-sdk-specification), with framed content, so a file that
+IOStreams writes is decrypted by AWS's SDKs for C, .NET, Go, Java, JavaScript, Python and Rust, given a keyring that
+unwraps its data key, such as a Raw AES keyring of the same namespace, name and key. IOStreams checks this against
+AWS's decrypt test vectors, and in both directions against Python's SDK, whose script,
+[`test/encrypted_interop.py`](https://github.com/reidmorrison/iostreams/blob/main/test/encrypted_interop.py), is an
+example of decrypting and encrypting `.encrypted` files in Python. IOStreams is not one of AWS's SDKs, and AWS does
+not endorse it.
+
+IOStreams writes the unsigned algorithm suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY` (0x0478), which every SDK reads.
+The SDKs and the [AWS Encryption CLI](https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/crypto-cli.html)
+write the signed suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384` (0x0578) by default, which IOStreams does not
+read yet, so have a program that writes files for IOStreams choose the unsigned suite: in the CLI with
+`--algorithm AES_256_GCM_HKDF_SHA512_COMMIT_KEY`, or in an SDK with its algorithm suite setting. The CLI names the
+files that it encrypts `.encrypted` by default, so IOStreams reads such a file by its name, with a keyring that
+unwraps its data key. The CLI's `--decrypt-unsigned` mode, which accepts only unsigned files, decrypts the files that
+IOStreams writes.
+
+The SDKs write frames of 4 KiB by default, where IOStreams writes 64 KiB, which encrypts faster. Every reader of the
+format reads a file of any frame length.
+
+## Why AES-GCM
+
+AES-GCM is the standard authenticated cipher of current protocols, used by TLS 1.3, SSH, the AWS Encryption SDK, Tink,
+Active Record Encryption and Lockbox. It encrypts the data and proves its integrity in one pass, with a 16-byte tag
+that any change to the data fails, and runs in hardware on every current server CPU: in frames of 64 KiB, about
+6 GiB/s on MRI, and 2 GiB/s on JRuby with the JDK's cipher, so it adds under 1% to writing a file compressed with gzip.
+
+AES-GCM over a whole file would check its one tag only after the last byte, so a reader would have to hold the whole
+file, or hand on plaintext that it had not checked yet. So the format adds:
+
+* **Frames:** each 64 KiB of plaintext is sealed on its own, with its own tag, and a reader hands on a frame's
+  plaintext only once its tag verifies.
+* **Frame numbers, and a final frame:** each frame's number is bound into it, and the last one is marked as the final
+  frame, which is written only when the write finishes, so a frame that was moved, removed or repeated, or a file cut
+  short, fails to read.
+* **A new data key for every file,** so that AES-GCM's limits on the data and the number of IVs for one key never
+  apply: a 1 TiB file is 16 million frames, far below the 4 billion that the format allows.
+* **Key commitment:** the header commits to the data key, so that a file decrypts to only one plaintext, whatever the
+  key that a reader holds.
+
+## What it protects, and what it does not
+
+| Protects | Does not protect |
+|----------|------------------|
+| A file's contents at rest and in transit, from anyone without a key that unwraps its data key | The file's name, its size to within a frame, and its timestamps |
+| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since files are not signed: anyone who can read a file can also write one |
+| One plaintext per file, by key commitment | Plaintext in memory, in the temp files of zip, xlsx and Parquet, or wherever your application puts it |
+| | A file swapped for another one under the same key, unless the encryption context binds it, such as a tenant or date pair that the reader requires, see [Encryption context](#encryption-context) |
+
+AES-256 holds up against a quantum computer, which roughly halves the strength of a symmetric key, leaving about 128
+bits. A raw AES keyring never sends a key anywhere, so how a file travels to its store does not matter once it is
+encrypted.
+
+## Failures
+
+Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, tagged with the kind of failure, see
+[Errors](errors#what-each-stream-raises):
+
+* **`IOStreams::Errors::MissingKey`:** no keyring unwraps any of the file's data keys. The message names the key of each
+  one, so that you can register a keyring of one of them:
+
+  ~~~
+  IOStreams::Errors::StreamFailure: No keyring unwraps a data key of the encrypted data, which is wrapped with the raw
+  AES key "files-2026-12" of namespace "acme": register a keyring of that key, see IOStreams.register_keyring. A
+  keyring of the same name with other key material, or a wrapped data key that was changed, does not unwrap it either
+  ~~~
+
+  A keyring of the right name with other key material does not unwrap it either, nor does a keyring whose wrapped data
+  key in the file, or the file's encryption context, was changed, since a changed wrapped key cannot be told apart
+  from the wrong key. A change anywhere else in the file raises `Corrupt`.
+
+* **`IOStreams::Errors::Corrupt`:** the file was changed, damaged or cut short, or more data follows its final frame,
+  or it is not an `.encrypted` file at all, or its encryption context lacks a pair that the `context` option requires.
+  So does a file in a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578,
+  content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys, which IOStreams refuses
+  so that a hostile header cannot make it allocate gigabytes.
+
+Each frame is checked before its plaintext is handed on, so a damaged frame raises before any of its plaintext is
+read, while the frames before it have been read already, as with any other stream. To process a file only when the
+whole of it reads, read it once before processing it, or process it within a database transaction.
+
+Writing never leaves a file that a reader accepts unless the write finished: an exception raised within the block
+discards the file, and data written to an IO that you supply lacks its final frame, so reading it raises `Corrupt`.
+
+A setting that is not valid raises `ArgumentError` before the file is opened: when writing, a keyring name that is not
+registered, such as `:default` before any keyring is registered, a context that is not pairs of text or holds a
+reserved key, or a frame length out of range; and when reading, a keyring name that is not registered, or no keyring
+registered at all.

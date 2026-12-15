@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] - Unreleased
+
+### Added
+
+- **`.encrypted` files, encrypted with AES-256-GCM in authenticated frames, with a new random data key for every file**, which a keyring that the application registers wraps with a key of its own, such as one kept in a secrets manager, so that nothing is stored for a file outside the file. Register a keyring once with `IOStreams.register_keyring(:default, IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY")))`, after generating its key with `IOStreams.generate_key`, then read and write a file named `.encrypted`, such as `people.csv.gz.encrypted`, as any other, on every store. The `keyring` option names the registered keyrings that write a file, `:default` unless set, of which any one then reads it, or that read it, every registered keyring unless set, and also takes a keyring itself, which is any object that answers `#wrap` and `#unwrap`, `context` the encryption context, pairs of text that a file holds and that reading can require, and `frame_length` the bytes of plaintext in each frame, 64 KiB by default. Each frame is authenticated before its plaintext is handed on, so a file that was changed, cut short or reordered raises `IOStreams::Errors::Corrupt`, and a file whose data key no keyring unwraps raises `IOStreams::Errors::MissingKey`, naming its key. The files are compatible with the AWS Encryption SDK, version 2 of its message format with the unsigned suite 0x0478, so its SDKs in other languages, and its CLI, read and write them with a Raw AES keyring of the same key; a file in its signed suite 0x0578, the SDKs' default, raises `Corrupt`, naming the unsigned suite to write instead. No gem is needed: Ruby's `openssl` encrypts on MRI, and the JDK on JRuby. See [Encryption](https://iostreams.reidmorrison.com/encryption).
+
 ## [3.0.0] - 2026-12-12
 
 ### Breaking

@@ -140,6 +140,15 @@ task :encrypted_vectors do
   exit(1) unless EncryptedVectors.passed?
 end
 
+# Python's aws-encryption-sdk is AWS's, under the Apache License 2.0: https://github.com/aws/aws-encryption-sdk-python
+desc "Check .encrypted against Python's AWS Encryption SDK in both directions: PY names a Python, or tmp/ gets a venv"
+task :encrypted_interop do
+  $LOAD_PATH.unshift(File.expand_path("lib", __dir__))
+  require "iostreams"
+  require_relative "test/encrypted_interop"
+  exit(1) unless EncryptedInterop.passed?
+end
+
 # JRuby cannot load the zstd-ruby C extension, so the tests use the zstd-jni jar.
 task test: :zstd_jni if RUBY_ENGINE == "jruby"
 # The upgrade suite runs with the same test helper, which loads the jar.

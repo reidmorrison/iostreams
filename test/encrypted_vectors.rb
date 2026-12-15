@@ -15,14 +15,20 @@ require "zip"
 #
 #   bundle exec rake encrypted_vectors
 #
-# It checks what `IOStreams::Encrypted` reads so far, the header of a message, without decrypting its frames:
+# It checks the header of each message, then decrypts it whole, as an application reads a `.encrypted` file:
 # - The header of each message in version 2 of the message format is read, written back byte for byte, and its
 #   encryption context serialized to the same bytes again, or it raises `IOStreams::Errors::Corrupt`, which only a
 #   message that must not decrypt, or one whose content is not framed, which IOStreams does not read, may do.
 # - A message in version 1 of the message format, or that is not one at all, raises `IOStreams::Errors::Corrupt`.
-# - For each message of suite 0x0478 with framed content whose data key a 256-bit raw AES key wraps, the data key is
-#   unwrapped as a raw AES keyring unwraps it, and the commitment and the tag of the header verify with it, while
+# - For each message of suite 0x0478 with framed content whose data key a 256-bit raw AES key wraps, the raw AES
+#   keyring of that key unwraps its data key, and the commitment and the tag of the header verify with it, while
 #   another data key raises `IOStreams::Errors::Corrupt`.
+# - Each message is then decrypted whole with the raw AES keyring of the 256-bit key: those 16 messages decrypt to
+#   their plaintext, and raise `IOStreams::Errors::MissingKey` for a keyring of the same name with other key material.
+#   Every message of the signed suite 0x0578, and every one not framed or of version 1, raises
+#   `IOStreams::Errors::Corrupt`, as does every message that must not decrypt, or `IOStreams::Errors::MissingKey` when
+#   only a key that IOStreams holds no keyring of unwraps it. The messages of suite 0x0478 whose data key only an
+#   AWS KMS key, an RSA key, or a raw AES key of 128 or 192 bits unwraps are skipped, and counted by their key.
 module EncryptedVectors
   # The commit of https://github.com/awslabs/aws-encryption-sdk-test-vectors whose vectors are read.
   COMMIT = "b6a6c91e62cc67f891b5dc3d11b0f047d10baf76"
@@ -40,30 +46,48 @@ module EncryptedVectors
   # 4 more of that suite and key are not framed.
   RAW_AES_256_COUNT = 16
 
+  # The namespace of the raw AES keys of the vectors, as their provider ID, spelled as the vectors spell it.
+  NAMESPACE = "aws-raw-vectors-persistant"
+
+  # The first 3 bytes of a message of version 2 in the signed suite 0x0578, which IOStreams does not read.
+  SIGNED = "\x02\x05\x78".b.freeze
+
   # Checks every vector. Returns [true|false] whether every one passed.
   def self.passed?
     manifest = JSON.parse(File.read(File.join(folder, "manifest.json")))
     keys     = JSON.parse(File.read(File.join(folder, "keys.json")))["keys"]
+    keyring  = keyring(keys.fetch("aes-256").fetch("material"))
     counts   = Hash.new(0)
     failures = []
     manifest["tests"].each do |name, test|
-      check(test, keys).each { |outcome| counts[outcome] += 1 }
+      check(test, keyring).each { |outcome| counts[outcome] += 1 }
     rescue StandardError => e
       failures << "#{name}: #{e.class}: #{e.message}"
     end
-    verified = counts[:verified]
-    if verified != RAW_AES_256_COUNT
-      failures << "#{verified} messages verified with a 256-bit raw AES key, not #{RAW_AES_256_COUNT}"
+    {verified: "verified with a 256-bit raw AES key", decrypted: "decrypted with a 256-bit raw AES key"}.each_pair do |outcome, text|
+      failures << "#{counts[outcome]} messages #{text}, not #{RAW_AES_256_COUNT}" if counts[outcome] != RAW_AES_256_COUNT
     end
 
     report(manifest["tests"].size, counts, failures)
     failures.empty?
   end
 
+  # Returns [IOStreams::Encrypted::Keyrings::RawAes] the raw AES keyring of the 256-bit key of the vectors, whose name
+  # is that of the key.
+  def self.keyring(key)
+    IOStreams.keyring(:raw_aes, namespace: NAMESPACE, name: "aes-256", key: key)
+  end
+
   # Returns [Array<Symbol>] what was checked of the vector. Raises when a check fails.
-  def self.check(test, keys)
+  def self.check(test, keyring)
     message  = File.binread(file(test["ciphertext"]))
     decrypts = test["result"].key?("output")
+    outcomes = check_header(message, decrypts, test, keyring)
+    outcomes << decrypt(message, test, keyring, outcomes)
+  end
+
+  # Returns [Array<Symbol>] what was checked of the header of the message. Raises when a check fails.
+  def self.check_header(message, decrypts, test, keyring)
     return [refused(message, decrypts)] unless message.getbyte(0) == IOStreams::Encrypted::Header::VERSION
 
     header = read(message, decrypts)
@@ -72,8 +96,69 @@ module EncryptedVectors
     check_written_back(header, message, decrypts)
     return [:read] unless decrypts && raw_aes_256?(header, test)
 
-    verify(header, keys)
+    verify(header, keyring)
     %i[read verified]
+  end
+
+  # Returns [Symbol] the outcome of decrypting the whole message with the raw AES keyring of the 256-bit key, given
+  # the outcomes of checking its header. Raises when it decrypts otherwise than the vector says.
+  def self.decrypt(message, test, keyring, outcomes)
+    decrypts  = test["result"].key?("output")
+    plaintext = read_whole(message, keyring)
+    raise("A message that must not decrypt decrypted") unless decrypts
+
+    expected = File.binread(file(test["result"]["output"]["plaintext"]))
+    raise("The message decrypted to other plaintext") unless plaintext == expected
+
+    begin
+      read_whole(message, keyring(IOStreams.generate_key))
+      raise("The message decrypted with other key material")
+    rescue IOStreams::Errors::MissingKey
+      :decrypted
+    end
+  rescue IOStreams::Errors::Corrupt => e
+    corrupt(message, decrypts, outcomes, e)
+  rescue IOStreams::Errors::MissingKey => e
+    raise("No keyring unwrapped the data key of the 256-bit raw AES key: #{e.message}") if aes_256_only?(test)
+
+    decrypts ? skipped(test) : :missing_key
+  end
+
+  # Returns [String] the plaintext of the whole message, decrypted with the keyring.
+  def self.read_whole(message, keyring)
+    IOStreams::Encrypted::Reader.stream(StringIO.new(message), keyring: keyring, &:read)
+  end
+
+  # Returns [Symbol] the outcome of a message that raised `IOStreams::Errors::Corrupt`: one of the signed suite
+  # 0x0578, one that must not decrypt, or one whose header is of version 1 or whose content is not framed. Raises for
+  # any other message, which decrypts. A message of the signed suite names it, unless its header already raised for
+  # content that is not framed.
+  def self.corrupt(message, decrypts, outcomes, error)
+    if message.start_with?(SIGNED)
+      return :signed if !decrypts || error.message.include?("0x0578") || outcomes.include?(:not_framed)
+
+      raise("A message of the signed suite raised otherwise: #{error.message}")
+    end
+    return :corrupt unless decrypts
+    return :not_read if outcomes.intersect?(%i[first_version not_framed])
+
+    raise("The message raised, but it decrypts: #{error.message}")
+  end
+
+  # Returns [true|false] whether one raw AES key of 256 bits alone unwraps the data key of the message.
+  def self.aes_256_only?(test)
+    master_keys = test["master-keys"]
+    master_keys.size == 1 && master_keys.first["type"] == "raw" && master_keys.first["key"] == "aes-256"
+  end
+
+  # Returns [Symbol] why the message, which decrypts, was skipped: the kind of key that unwraps its data key, of which
+  # IOStreams holds no keyring here.
+  def self.skipped(test)
+    key = test["master-keys"].first
+    return :skipped_kms if key["type"].start_with?("aws-kms")
+    return :skipped_rsa if key["key"].start_with?("rsa")
+
+    :"skipped_#{key['key'].delete('-')}"
   end
 
   # Returns [IOStreams::Encrypted::Header] the header of a message of version 2, or [Symbol] the outcome when it raises
@@ -120,15 +205,15 @@ module EncryptedVectors
 
   # Returns [true|false] whether the message is of suite 0x0478, and decrypts with one raw AES key of 256 bits.
   def self.raw_aes_256?(header, test)
-    master_keys = test["master-keys"]
-    header.suite == IOStreams::Encrypted::Suite::COMMIT_KEY && master_keys.size == 1 &&
-      master_keys.first["type"] == "raw" && master_keys.first["key"] == "aes-256"
+    header.suite == IOStreams::Encrypted::Suite::COMMIT_KEY && aes_256_only?(test)
   end
 
-  # Raises unless the data key that the raw AES key unwraps verifies the commitment and the tag of the header, and
+  # Raises unless the data key that the raw AES keyring unwraps verifies the commitment and the tag of the header, and
   # another data key raises `IOStreams::Errors::Corrupt`.
-  def self.verify(header, keys)
-    data_key  = unwrap(header, keys.fetch("aes-256").fetch("material").unpack1("m0"), "aes-256")
+  def self.verify(header, keyring)
+    data_key = keyring.unwrap(header.wrapped_keys, header.context)
+    raise("The raw AES keyring of the 256-bit key unwrapped no data key") unless data_key
+
     frame_key = header.frame_key(data_key)
     raise("The frame key is not #{IOStreams::Encrypted::Cipher::KEY_LENGTH} bytes") unless frame_key.bytesize == 32
 
@@ -142,35 +227,27 @@ module EncryptedVectors
     raise("Another data key verified the header")
   end
 
-  # Returns [String] the data key, unwrapped as a raw AES keyring of the AWS Encryption SDK unwraps it, for this check
-  # only: a raw AES keyring's wrapped key has the namespace of its key as its provider ID, and as its provider
-  # information the name of its key, the length of its tag in bits and of its IV in bytes, each in 4 bytes, and the IV,
-  # and AES-GCM wraps the data key with the serialized encryption context as associated data.
-  def self.unwrap(header, key, key_name)
-    info_prefix = key_name.b + [128, 12].pack("NN")
-    wrapped     = header.wrapped_keys.find do |wrapped_key|
-      wrapped_key.provider_info.start_with?(info_prefix) &&
-        wrapped_key.provider_info.bytesize == info_prefix.bytesize + IOStreams::Encrypted::Cipher::IV_LENGTH
-    end
-    raise("No wrapped data key of the raw AES key #{key_name}") unless wrapped
-
-    IOStreams::Encrypted::Cipher.open(
-      key: key, iv: wrapped.provider_info.byteslice(info_prefix.bytesize, 12), aad: header.context.serialize,
-      sealed: wrapped.ciphertext
-    )
-  end
-
   # Prints the failures, and the number of vectors of each outcome.
   def self.report(total, counts, failures)
     failures.first(20).each { |failure| puts failure }
     puts "... #{failures.size - 20} more failures" if failures.size > 20
     puts "#{total} messages of AWS's decrypt test vectors (python-2.3.0, Apache License 2.0):"
     puts "  #{counts[:read]} headers of version 2 read and written back byte for byte, of which #{counts[:verified]}, " \
-         "of suite 0x0478 with a 256-bit raw AES key, verified with their data key"
+         "of suite 0x0478 with a 256-bit raw AES key, verified with the data key that its raw AES keyring unwraps"
     puts "  #{counts[:not_framed]} headers of version 2 whose content is not framed, which IOStreams does not read, " \
          "raised Corrupt"
     puts "  #{counts[:first_version]} messages of version 1 raised Corrupt"
     puts "  #{counts[:refused]} messages that must not decrypt raised Corrupt in their header"
+    puts "Decrypted whole with the raw AES keyring of the 256-bit key:"
+    puts "  #{counts[:decrypted]} messages of suite 0x0478 decrypted to their plaintext, and raised MissingKey with " \
+         "other key material"
+    puts "  #{counts[:signed]} messages of the signed suite 0x0578 raised Corrupt"
+    puts "  #{counts[:not_read]} messages of version 1, or not framed, raised Corrupt"
+    puts "  #{counts[:corrupt]} other messages that must not decrypt raised Corrupt, and #{counts[:missing_key]} " \
+         "raised MissingKey, since only a 128-bit raw AES key unwraps their data key"
+    puts "  Skipped, with no keyring here of the key that unwraps their data key: #{counts[:skipped_kms]} of an AWS " \
+         "KMS key, #{counts[:skipped_rsa]} of an RSA key, #{counts[:skipped_aes128]} of a 128-bit raw AES key, " \
+         "#{counts[:skipped_aes192]} of a 192-bit raw AES key"
     puts "  #{failures.size} #{failures.size == 1 ? 'failure' : 'failures'}"
   end
 

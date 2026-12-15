@@ -9,19 +9,21 @@ require_relative "test_helper"
 class StreamErrorsTest < Minitest::Test
   # The class of the exception that each stream raises for data that is not in its format.
   NOT_THE_FORMAT = {
-    bz2:  "Bzip2::FFI::Error::MagicDataError",
-    enc:  "OpenSSL::Cipher::CipherError",
-    gz:   "Zlib::GzipFile::Error",
-    gzip: "Zlib::GzipFile::Error",
+    bz2:       "Bzip2::FFI::Error::MagicDataError",
+    enc:       "OpenSSL::Cipher::CipherError",
+    # .encrypted reads its format itself, so it raises its own exception.
+    encrypted: "IOStreams::Errors::StreamFailure",
+    gz:        "Zlib::GzipFile::Error",
+    gzip:      "Zlib::GzipFile::Error",
     # JRuby reads zip files with java.util.zip, so the zip stream raises its own exception there.
-    zip:  defined?(JRuby) ? "IOStreams::Errors::StreamFailure" : "Zip::Error",
+    zip:       defined?(JRuby) ? "IOStreams::Errors::StreamFailure" : "Zip::Error",
     # Spreadsheets are read with rubyzip on every platform.
-    xlsx: "Zip::Error",
-    xlsm: "Zip::Error",
-    zst:  "RuntimeError",
+    xlsx:      "Zip::Error",
+    xlsm:      "Zip::Error",
+    zst:       "RuntimeError",
     # gpg reports why it failed in its status, which the PGP stream reads.
-    pgp:  "IOStreams::Pgp::Failure",
-    gpg:  "IOStreams::Pgp::Failure"
+    pgp:       "IOStreams::Pgp::Failure",
+    gpg:       "IOStreams::Pgp::Failure"
   }.freeze
 
   # Options needed to write and read each stream.

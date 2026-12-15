@@ -1,0 +1,165 @@
+# frozen_string_literal: true
+
+require "securerandom"
+
+module IOStreams
+  module Encrypted
+    class Writer < IOStreams::Writer
+      # The number of bytes of plaintext in each frame but the final one, by default: 64 KiB, at which AES-GCM runs at
+      # close to its full speed, where the SDKs' default, 4 KiB, costs a third to three quarters of it.
+      DEFAULT_FRAME_LENGTH = 65_536
+
+      # The start of the keys of an encryption context that the format reserves for the SDKs, such as
+      # "aws-crypto-public-key", which holds the public key of a signed message.
+      RESERVED_PREFIX = "aws-crypto-"
+
+      def self.option_names
+        %i[keyring context frame_length]
+      end
+
+      # Raises what .stream would raise before it writes anything: ArgumentError when the keyring option names no keyring
+      # that is registered, such as `:default` before one is registered, or is not a name, an Array of names or a
+      # keyring, when it names more keyrings than a reader reads, when the encryption context is not a Hash of Strings,
+      # or has a key that the format reserves, or for a frame length that is not an Integer from 1 to 16 MiB, so that
+      # they raise before a path opens its output, which would replace an existing file, see
+      # `IOStreams::StreamFormat#check_stream`. See .stream for the options.
+      def self.check(keyring: nil, context: nil, frame_length: nil)
+        settings(keyring, context, frame_length)
+        nil
+      end
+
+      # Writes the data encrypted, in version 2 of the message format of the AWS Encryption SDK, with the algorithm
+      # suite 0x0478, AES_256_GCM_HKDF_SHA512_COMMIT_KEY, which the SDKs and the AWS Encryption CLI read.
+      #
+      # Each message has a new random data key, which each keyring wraps, and a new random message ID, from which the
+      # suite derives the key of its frames, and a commitment to its data key, which its header holds. The plaintext
+      # is sealed one frame at a time, as it is written, so that only one frame is held at a time.
+      #
+      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`.
+      #
+      # The output stream is not closed, since it belongs to the caller.
+      #
+      # The final frame is written when the block returns, including when it leaves early, such as with `break`. It is
+      # not written when the block raises, or its thread is killed, so that the output is not a complete message of the
+      # partial data, and every reader raises for it.
+      #
+      # Parameters
+      #   keyring: [Symbol|String|Array<Symbol|String>|#wrap]
+      #     The keyring that wraps the data key: the name of a keyring registered with `IOStreams.register_keyring`, an
+      #     Array of names, of up to 16 keyrings, each of which wraps the data key, so that each one alone reads the
+      #     message, or a keyring itself, see `IOStreams::Encrypted::Keyrings`.
+      #     Default: the keyring registered as `:default`
+      #
+      #   context: [Hash<String, String>]
+      #     The encryption context: pairs of text, which are not secret, that the message holds and authenticates, and
+      #     which each keyring wraps the data key with, such as `{"tenant" => "42"}`. Its keys cannot start with
+      #     "aws-crypto-", which the format reserves.
+      #     Default: {}
+      #
+      #   frame_length: [Integer]
+      #     The number of bytes of plaintext in each frame, from 1 to 16 MiB, which the readers of every SDK read.
+      #     Default: 65,536
+      def self.stream(output_stream, keyring: nil, context: nil, frame_length: nil)
+        keyrings, context, frame_length = settings(keyring, context, frame_length)
+        data_key   = SecureRandom.random_bytes(Suite::DATA_KEY_LENGTH).freeze
+        message_id = SecureRandom.random_bytes(Header::MESSAGE_ID_LENGTH)
+        suite      = Suite::COMMIT_KEY
+        keys       = suite.derive(data_key, message_id)
+        header     = Header.new(
+          suite: suite, message_id: message_id, context: context, wrapped_keys: wrap(keyrings, data_key, context),
+          frame_length: frame_length, commitment: keys.commitment
+        )
+        output_stream.write(header.seal(keys.frame_key))
+
+        frames = Frames.new(output_stream, Body.new(keys.frame_key, message_id, frame_length))
+        Utils.finish_or_abort(finish: -> { frames.finish }) { yield frames }
+      end
+
+      # Returns [Array(Array, IOStreams::Encrypted::Context, Integer)] the keyrings, the encryption context and the frame
+      # length of the supplied options, once each is checked, see .check.
+      def self.settings(keyring, context, frame_length)
+        keyrings = Keyrings.for_writing(keyring)
+        if keyrings.size > Encrypted::MAX_WRAPPED_KEYS
+          raise(ArgumentError, "The keyring option names #{keyrings.size} keyrings, more than the " \
+                               "#{Encrypted::MAX_WRAPPED_KEYS} whose wrapped data keys a reader reads")
+        end
+
+        [keyrings, encryption_context(context), length(frame_length)]
+      end
+      private_class_method :settings
+
+      # Returns [IOStreams::Encrypted::Context] the context of the supplied pairs.
+      def self.encryption_context(pairs)
+        context  = Context.new(pairs.nil? ? {} : pairs)
+        reserved = context.to_h.keys.select { |key| key.start_with?(RESERVED_PREFIX) }
+        return context if reserved.empty?
+
+        raise(ArgumentError, "The encryption context cannot hold the key #{reserved.first.inspect}, since keys that start " \
+                             "with #{RESERVED_PREFIX.inspect} are reserved for the AWS Encryption SDK")
+      end
+      private_class_method :encryption_context
+
+      # Returns [Integer] the frame length.
+      def self.length(frame_length)
+        return DEFAULT_FRAME_LENGTH if frame_length.nil?
+        return frame_length if frame_length.is_a?(Integer) && frame_length.between?(1, Encrypted::MAX_FRAME_LENGTH)
+
+        raise(ArgumentError, "Invalid frame_length #{frame_length.inspect}: supply an Integer from 1 to " \
+                             "#{Encrypted::MAX_FRAME_LENGTH}, 16 MiB, the bytes of plaintext in each frame")
+      end
+      private_class_method :length
+
+      # Returns [Array<IOStreams::Encrypted::WrappedKey>] the data key, wrapped by each keyring.
+      def self.wrap(keyrings, data_key, context)
+        keyrings.map do |keyring|
+          wrapped_key = keyring.wrap(data_key, context)
+          next wrapped_key if wrapped_key.is_a?(WrappedKey)
+
+          raise(ArgumentError, "The keyring #{keyring.class} returned a #{wrapped_key.class} from #wrap, rather than an " \
+                               "IOStreams::Encrypted::WrappedKey")
+        end
+      end
+      private_class_method :wrap
+
+      # Seals the plaintext that is written to it into the frames of a message, see `IOStreams::Encrypted::Body`, as an
+      # IO, see `IOStreams::Writable`, holding no more than one frame of it: a frame is written once the plaintext that
+      # follows it is written, so that the final frame holds the end of the plaintext, and is empty only for a message of
+      # no plaintext.
+      class Frames
+        include Writable
+
+        def initialize(output_stream, body)
+          @output_stream = output_stream
+          @body          = body
+          @frame_length  = body.frame_length
+          @buffer        = String.new(encoding: Encoding::BINARY)
+        end
+
+        # Writes the final frame, which holds the rest of the plaintext.
+        def finish
+          @output_stream.write(@body.seal_final(@buffer))
+          @buffer = String.new(encoding: Encoding::BINARY)
+        end
+
+        private
+
+        # Returns [Integer] the number of bytes of plaintext written.
+        def write_data(data)
+          size = data.bytesize
+          return size if size.zero?
+
+          @buffer << (data.encoding == ::Encoding::BINARY ? data : data.b)
+          return size if @buffer.bytesize <= @frame_length
+
+          offset = 0
+          while @buffer.bytesize - offset > @frame_length
+            @output_stream.write(@body.seal(@buffer.byteslice(offset, @frame_length)))
+            offset += @frame_length
+          end
+          @buffer = @buffer.byteslice(offset..)
+          size
+        end
+      end
+    end
+  end
+end

@@ -3,7 +3,7 @@ layout: default
 title: Compression and Encryption
 description: >-
   The streams that compress and encrypt a file, chosen by its file name, such as .gz,
-  .zip, .zst, .pgp or .enc, the gems that each one needs, and their options.
+  .zip, .zst, .encrypted, .pgp or .enc, the gems that each one needs, and their options.
 ---
 
 **Contents**
@@ -23,6 +23,7 @@ and how to set the streams of a file whose name has none, is explained in
 | `.bz2` | [bzip2](#bzip2) | The `bzip2-ffi` gem | `small`, `first_only`, `autoclose` | `block_size`, `work_factor`, `autoclose` |
 | `.zip` | [Zip](#zip) | The `rubyzip` gem to read, and `zip_kit` to write | `entry_file_name` | `entry_file_name` |
 | `.zst` | [Zstandard](#zstandard) | The `zstd-ruby` gem, 2.0.0 or later, or on JRuby the zstd-jni jar | None | `level` |
+| `.encrypted` | [AES-256-GCM](#aes-256-gcm) | Nothing: `openssl` is part of Ruby, and JRuby uses the JDK | `keyring`, `context` | `keyring`, `context`, `frame_length` |
 | `.enc` | [Symmetric Encryption](#symmetric-encryption) | The `symmetric-encryption` gem, with its ciphers configured | `version`, `buffer_size` | `compress`, `version`, `cipher_name`, `header`, `random_key`, `random_iv` |
 | `.pgp`, `.gpg` | [PGP](#pgp) | The `gpg` program of GnuPG | `passphrase`, `signer` and more, see [Reader options](pgp#reader-options) | `recipient`, `signer` and more, see [Writer options](pgp#writer-options) |
 | `.xlsx`, `.xlsm` | [Excel spreadsheets](#excel-spreadsheets) | `rubyzip` to read, and `zip_kit` to write | None | `sheet_name`, `auto_format`, `use_shared_strings` |
@@ -33,7 +34,7 @@ returns the format registered for each extension:
 
 ~~~ruby
 IOStreams.extensions.keys
-# => [:bz2, :enc, :gz, :gzip, :zip, :pgp, :gpg, :xlsx, :xlsm, :zst]
+# => [:bz2, :enc, :encrypted, :gz, :gzip, :zip, :pgp, :gpg, :xlsx, :xlsm, :zst]
 ~~~
 
 IOStreams does not depend on any of these gems, so add to the Gemfile those of the streams that your application uses.
@@ -233,6 +234,24 @@ end
   checksum.
 
 ## Encryption
+
+### AES-256-GCM
+
+`.encrypted` encrypts with AES-256-GCM, in frames that are each authenticated, with a new random data key for every
+file, which a keyring that your application registers wraps with a key of yours. Files are compatible with the AWS
+Encryption SDK, so other languages read and write them too. Register a keyring once, as your application starts:
+
+~~~ruby
+keyring = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
+IOStreams.register_keyring(:default, keyring)
+
+IOStreams.path("example.csv.encrypted").write("name,login\nJack Jones,jjones\n")
+
+IOStreams.path("example.csv.encrypted").read
+# => "name,login\nJack Jones,jjones\n"
+~~~
+
+See [Encryption](encryption) for generating a key, keyrings, rotating keys, the encryption context, and every option.
 
 ### Symmetric Encryption
 

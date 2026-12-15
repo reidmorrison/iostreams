@@ -67,6 +67,23 @@ SymmetricEncryption.cipher = SymmetricEncryption::Cipher.new(
   encoding:    :base64strict
 )
 
+# The keyring of `.encrypted` files, registered as :default, as an application registers its own as it starts, so that
+# the tests of every stream, such as test/stream_io_test.rb, write and read them without options.
+TEST_KEYRING = IOStreams.keyring(:raw_aes, namespace: "iostreams-test", name: "test-2026-12",
+                                           key: "IN3fYYZg6CkPx3o1VbjmGuICzd23d9W84ONp1yiEXRs=")
+IOStreams.register_keyring(:default, TEST_KEYRING)
+
+# Runs the block with only the supplied keyrings registered, by name, and then the keyrings that were registered
+# before, since IOStreams has no method that removes a keyring.
+def with_keyrings(keyrings)
+  registered = IOStreams::Encrypted::Keyrings.instance_variable_get(:@registered)
+  IOStreams::Encrypted::Keyrings.instance_variable_set(:@registered, {}.freeze)
+  keyrings.each_pair { |name, keyring| IOStreams.register_keyring(name, keyring) }
+  yield
+ensure
+  IOStreams::Encrypted::Keyrings.instance_variable_set(:@registered, registered)
+end
+
 # IOStreams.logger = Logger.new($stdout)
 # IOStreams::Pgp.executable = 'gpg1'
 
