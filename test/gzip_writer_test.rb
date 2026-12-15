@@ -70,6 +70,65 @@ class GzipWriterTest < Minitest::Test
         end
       end
 
+      # Each of #close and #finish ends the gzip data, as `Zlib::GzipWriter#close` and `#finish` do, but leaves the
+      # output stream open, since it belongs to the caller, and returns nil, rather than the output stream, which the
+      # application would then write to past the end of the gzip data, without compressing.
+      %i[close finish].each do |method|
+        describe "##{method}" do
+          it "ends the gzip data and returns nil, keeping the file of a path complete" do
+            Dir.mktmpdir do |dir|
+              file_name = File.join(dir, "people.csv.gz")
+              result    = IOStreams.path(file_name).writer do |io|
+                io.write("id,name\n")
+
+                assert_nil io.public_send(method)
+                assert_predicate io, :closed?
+                # Flushed to the file, as `IO#close` flushes what it holds.
+                assert_equal "id,name\n", Zlib.gunzip(File.binread(file_name))
+                io.public_send(method)
+                :done
+              end
+
+              assert_equal :done, result
+              assert_equal "id,name\n", IOStreams.path(file_name).read
+            end
+          end
+
+          it "leaves the output stream open, and writes nothing more once the block returns" do
+            output = StringIO.new(+"".b)
+            ended  = nil
+            IOStreams.stream(output).stream(:gz).writer do |io|
+              io.write("a")
+              io.public_send(method)
+              ended = output.string.dup
+            end
+
+            refute_predicate output, :closed?
+            assert_equal ended, output.string
+            assert_equal "a", Zlib.gunzip(output.string)
+          end
+        end
+      end
+
+      # `#to_io` is the conversion of an object to an IO, such as by `IO.select`, which `Zlib::GzipWriter` answers with
+      # its output stream, where the application would write past the gzip data without compressing.
+      it "is not converted to an IO, since it is not one" do
+        Dir.mktmpdir do |dir|
+          file_name = File.join(dir, "people.csv.gz")
+          IOStreams.path(file_name).writer do |io|
+            io.write("id,name\n")
+
+            refute_respond_to io, :to_io
+            error = assert_raises(NoMethodError) { io.to_io }
+            assert_equal :to_io, error.name
+            assert_nil IO.try_convert(io)
+            io.write("1,Jack\n")
+          end
+
+          assert_equal "id,name\n1,Jack\n", IOStreams.path(file_name).read
+        end
+      end
+
       # test/stream_io_test.rb checks that the stream flushes before anything is written, and twice in a row, for every
       # stream.
       describe "#flush" do
