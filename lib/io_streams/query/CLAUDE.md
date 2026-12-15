@@ -307,6 +307,12 @@ statement in an `ensure`.
   have no `error_number`.
 - A pinned connection keeps its transaction open, so Active Record never reconnects it within that transaction, and
   `pool.checkout` verifies it, which reconnects it whatever its dirty flag.
+- Active Record removes a connection from its pool when a transaction cannot be ended (`throw_away!`), such as when
+  its rollback raises, as AR-JDBC's does for a connection that the server ended, while pg's raises `ConnectionFailed`,
+  which counts as a rollback. `pool.checkin` adds any connection to those that the pool hands out, a removed one too,
+  which it then hands out without counting it, so `Query#checkin` checks the read's back in only while
+  `pool.connections` holds it. Before, `stat[:busy]` read 0 during a read on JRuby whenever the `pg_terminate_backend`
+  test of postgresql_cursor_test.rb had run before it.
 - Rails' batches: two queries for each batch (the ids, then the rows); the order of an ordered relation is ignored, and
   raises with `error_on_ignore: true`; a grouped query aggregates each batch on its own, which PostgreSQL and strict
   MySQL reject; `BatchEnumerator` answers `relation`, `batch_size`, `start` and `finish`, but not its cursor.

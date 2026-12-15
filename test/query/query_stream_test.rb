@@ -248,6 +248,26 @@ class QueryStreamTest < Minitest::Test
           assert_equal 3, db.order.count
         end
 
+        it "leaves out of the pool its connection once the pool removed it, as Active Record removes one that it throws away" do
+          removed  = nil
+          callback = lambda do |_name, _start, _finish, _id, payload|
+            removed ||= payload[:connection] if payload[:name] == "IOStreams Query"
+          end
+          ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+            # The pool removes the connection of the read while the block runs, as `throw_away!` does.
+            IOStreams.stream(orders).each(:hash) { |_order| db.pool.remove(removed) }
+          end
+          busy  = []
+          reads = events("IOStreams Query") { IOStreams.stream(orders).each(:hash) { |_order| busy << db.pool.stat[:busy] } }
+
+          refute_includes db.pool.connections, removed
+          assert_includes db.pool.connections, reads.first[:connection]
+          assert_equal [1, 1, 1], busy
+        ensure
+          # The pool no longer disconnects it.
+          removed&.disconnect!
+        end
+
         it "checks its connection back in when the block leases one for the thread, which is the lease of the caller" do
           leased = []
           IOStreams.stream(orders).each(:hash) { |_order| leased << db.order.lease_connection }

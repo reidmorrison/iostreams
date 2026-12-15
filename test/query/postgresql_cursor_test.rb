@@ -232,6 +232,14 @@ class PostgresqlCursorTest < Minitest::Test
 
         assert_kind_of IOStreams::Errors::Unavailable, error
         assert_equal 0, db.pool.stat[:busy]
+        # On JRuby, Active Record removes the lost connection from the pool, since the rollback of AR-JDBC raises for it,
+        # so the read leaves it out, and the next read checks out a connection that the pool holds.
+        read = with_read_connections do |connections|
+          each(IOStreams.stream(orders))
+          connections.last
+        end
+
+        assert_includes db.pool.connections, read
       end
 
       # Returns [ActiveRecord::Relation] the orders of the model, whose last row takes the supplied number of seconds to
