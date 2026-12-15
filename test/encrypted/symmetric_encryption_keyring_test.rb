@@ -492,12 +492,52 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
         end
       end
 
-      it "raises LoadError when the gem is not installed" do
-        missing = ->(*) { raise(LoadError, "Please install the gem 'symmetric-encryption'") }
+      # Builds a keyring in a new process, after requiring `first`, when supplied, and hiding the gem, when `hidden`.
+      # Returns [String] what it printed: how much of the gem was loaded.
+      def build_in_new_process(first: nil, hidden: false)
+        hide = <<~'RUBY'
+          module Kernel
+            alias_method :require_installed, :require
 
-        IOStreams::Utils.stub(:load_soft_dependency, missing) do
-          assert_raises(LoadError) { IOStreams.keyring(:symmetric_encryption) }
-        end
+            def require(name)
+              raise(LoadError, "cannot load such file -- #{name}") if name == "symmetric-encryption"
+
+              require_installed(name)
+            end
+          end
+        RUBY
+        script = <<~RUBY
+          #{"require #{first.inspect}" if first}
+          #{hide if hidden}
+          require "iostreams"
+          begin
+            IOStreams.keyring(:symmetric_encryption)
+          rescue LoadError => e
+            print e.message
+          rescue SymmetricEncryption::ConfigError
+            # No cipher is configured in the new process.
+          end
+          print "full" if $LOADED_FEATURES.any? { |feature| feature.end_with?("/symmetric-encryption.rb") }
+          print "core" if defined?(::SymmetricEncryption::Header)
+        RUBY
+        output, = Open3.capture2e(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
+        output
+      end
+
+      it "raises LoadError when the gem is not installed" do
+        assert_equal "Please install the gem 'symmetric-encryption' to support the :symmetric_encryption keyring of " \
+                     ".encrypted files. cannot load such file -- symmetric-encryption", build_in_new_process(hidden: true)
+      end
+
+      # An application that loads `symmetric_encryption/core` does not load the rest of the gem, such as its Rails hooks.
+      it "loads no more of the gem when the application loaded its core" do
+        assert_equal "core", build_in_new_process(first: "symmetric_encryption/core")
+      end
+
+      # Bundler requires the version file of a gem from a `path:` or `git:` source as it evaluates its gemspec, which
+      # defines the module `SymmetricEncryption`, but not the rest of the gem.
+      it "loads the gem when only its version file is loaded" do
+        assert_equal "fullcore", build_in_new_process(first: "symmetric_encryption/version")
       end
 
       it "loads the gem only when a keyring is built" do
