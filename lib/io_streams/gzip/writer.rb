@@ -39,7 +39,7 @@ module IOStreams
       def self.stream(output_stream, level: nil)
         check(level: level)
 
-        output = AbortableOutput.new(output_stream)
+        output = Output.new(output_stream)
         io     = ::Zlib::GzipWriter.new(output, level)
         # Unlike #close, #finish does not close the output stream.
         finish = -> { io.finish unless io.closed? }
@@ -59,7 +59,7 @@ module IOStreams
         #   gzip_writer: [Zlib::GzipWriter]
         #     The writer that compresses.
         #
-        #   output: [IOStreams::AbortableOutput]
+        #   output: [IOStreams::Gzip::Writer::Output]
         #     The output stream that the gzip writer writes to, which flushes the stream below it only when that has
         #     `#flush`.
         def initialize(gzip_writer, output)
@@ -84,8 +84,8 @@ module IOStreams
         #   `#sync=`, which flushes after each write, as the empty write does. It raises before it writes to the output
         #   stream, or flushes it, so the rest of the flush is asked of the gem without deflate, with `Zlib::NO_FLUSH`,
         #   which writes what deflate gave it, nothing, and flushes the output stream. A `Zlib::BufError` that the
-        #   output stream raises is not hidden, since its `#flush`, called once more, raises it again, as that of a
-        #   gzip writer with nothing to flush does.
+        #   output stream raises, such as a gzip writer of a gem below it with nothing to flush, is raised, see
+        #   `Output#raised?`.
         #
         # * On JRuby, the gem writes what it flushes to the output stream, but does not flush it, so that it can stay in
         #   the buffer of a File, so the output stream is flushed here.
@@ -94,11 +94,45 @@ module IOStreams
           begin
             gzip_writer.write("") if gzip_writer.pos.zero?
             gzip_writer.flush(flush)
-          rescue ::Zlib::BufError
+          rescue ::Zlib::BufError => e
+            raise if @output.raised?(e)
+
             gzip_writer.flush(::Zlib::NO_FLUSH)
           end
           @output.flush if defined?(::JRuby)
           self
+        end
+      end
+
+      # The output stream that the writer gives `Zlib::GzipWriter`, which also tells whether an exception was raised by
+      # the stream below it, from a write or flush, rather than by the gem, see #raised?.
+      class Output < AbortableOutput
+        def initialize(output_stream)
+          super
+          @raised = nil
+        end
+
+        def flush
+          super
+        rescue ::StandardError => e
+          @raised = e
+          raise
+        end
+
+        # Returns [true|false] whether the exception is the last one that the stream below raised, to a write or flush,
+        # so that `Stream#flush` tells a `Zlib::BufError` that the stream below raised, such as a gzip writer of a gem,
+        # from the one that the gem raises when it has nothing to flush.
+        def raised?(exception)
+          exception.equal?(@raised)
+        end
+
+        private
+
+        def write_data(data)
+          super
+        rescue ::StandardError => e
+          @raised = e
+          raise
         end
       end
     end
