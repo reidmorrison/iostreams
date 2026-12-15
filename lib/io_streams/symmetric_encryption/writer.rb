@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "delegate"
 require "stringio"
 
 module IOStreams
@@ -71,7 +72,7 @@ module IOStreams
         SymmetricEncryption.load_gem
 
         writer = ::SymmetricEncryption::Writer.new(
-          output_stream,
+          Output.new(output_stream),
           compress: compress, version: version, cipher_name: cipher_name, header: header, random_key: random_key,
           random_iv: random_iv
         )
@@ -80,6 +81,19 @@ module IOStreams
         writer.extend(Writable::FlushReturnsWriter)
         Utils.finish_or_abort(finish: -> { writer.close(false) }) do
           compress ? Gzip::Writer.stream(writer, &block) : block.call(Writable::Adapter.new(writer))
+        end
+      end
+
+      # The output stream that the writer gives `SymmetricEncryption::Writer`, whose `#flush` calls the `#flush` of the
+      # stream that it writes to, without asking whether it has one, which the stream of a zip entry does not, so that
+      # `io.flush` raised `NoMethodError` for a `.enc` file within a `.zip` file. Flushes the output stream only when it
+      # has `#flush`, as an IO is flushed. Every other request is passed on to the output stream.
+      class Output < SimpleDelegator
+        # Returns self, as `IO#flush` returns the IO.
+        def flush
+          output_stream = __getobj__
+          output_stream.flush if output_stream.respond_to?(:flush)
+          self
         end
       end
     end
