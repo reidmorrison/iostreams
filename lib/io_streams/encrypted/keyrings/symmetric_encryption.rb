@@ -76,7 +76,13 @@ module IOStreams
                                  "#{arguments.keys.map(&:inspect).join(', ')}")
           end
 
-          Utils.load_soft_dependency("symmetric-encryption", "the :symmetric_encryption keyring of .encrypted files")
+          # Loads the gem unless its header is defined, which `symmetric_encryption/core` declares, and the keyring uses,
+          # rather than its module, which its version file defines alone, so that an application that loads only the core
+          # of the gem does not get the rest, such as its Rails hooks, and not each time, since `require` in another
+          # Ractor waits for the main one, see `Utils.load_soft_dependency`.
+          unless defined?(::SymmetricEncryption::Header)
+            Utils.load_soft_dependency("symmetric-encryption", "the :symmetric_encryption keyring of .encrypted files")
+          end
           encrypt(::SymmetricEncryption.cipher, SecureRandom.random_bytes(Suite::DATA_KEY_LENGTH))
           freeze
         end
