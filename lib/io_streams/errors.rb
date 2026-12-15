@@ -356,7 +356,9 @@ module IOStreams
 
     # A key that reading the data needs is missing, or cannot be used: the secret key that decrypts PGP data is not in
     # the keyring, or its passphrase is missing or wrong, the public key that checks its signature is not in the
-    # keyring, or the cipher of the version that encrypted `.enc` data is not configured.
+    # keyring, or the cipher of the version that encrypted `.enc` data is not configured. Also a key of AWS KMS that an
+    # AWS KMS keyring of `.encrypted` data cannot use, when reading or writing, see
+    # `IOStreams::Encrypted::Keyrings::AwsKms`.
     module MissingKey
       include StreamError
     end
@@ -392,7 +394,8 @@ module IOStreams
     end
 
     # The storage could not be reached, or could not handle the request at the time, so that the same request can
-    # succeed when it is made again later.
+    # succeed when it is made again later. Also AWS KMS, for an AWS KMS keyring of `.encrypted` data, see
+    # `IOStreams::Encrypted::Keyrings::AwsKms`.
     #
     # It also decides which exceptions of a connection to a server mean that, see .network_error?, which each path asks.
     module Unavailable

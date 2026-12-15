@@ -62,6 +62,7 @@ nav:
 
   - group: Guides
     items:
+      - { page: encryption.html, label: Encryption }
       - { page: pgp.html,        label: PGP }
       - { page: config.html,     label: Configuration }
       - { page: security.html,   label: Security }

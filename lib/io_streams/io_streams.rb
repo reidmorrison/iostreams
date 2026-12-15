@@ -628,6 +628,74 @@ module IOStreams
     Slice.from_h(hash)
   end
 
+  # Register a keyring under a name, for `.encrypted` files, replacing any keyring that the name had.
+  #
+  # A keyring wraps the random data key of each file that it writes, so that the file holds the data key only wrapped,
+  # and unwraps it to read the file. Name a keyring by its purpose, never by its key: the keyring registered as
+  # `:default` writes every `.encrypted` file whose path names no other, and reading asks every registered keyring,
+  # each of which unwraps only a data key that names its own key. So a key is rotated by registering the new one as
+  # `:default`, and the old one under another name, such as `:previous`, for reading.
+  #
+  # Build a keyring with `IOStreams.keyring`, or supply any object that answers `#wrap(data_key, context)` and
+  # `#unwrap(wrapped_keys, context)`, see `IOStreams::Encrypted::Keyrings`. Register keyrings as the application
+  # starts, in the main Ractor.
+  #
+  # Raises ArgumentError for a name that is not a Symbol or a String, or for a keyring that does not answer #wrap and
+  # #unwrap.
+  #
+  # Example:
+  #   keyring = IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
+  #   IOStreams.register_keyring(:default, keyring)
+  #
+  #   IOStreams.path("export.csv.encrypted").write("name,login\nJack Jones,jjones\n")
+  #   IOStreams.path("export.csv.encrypted").read
+  #   # => "name,login\nJack Jones,jjones\n"
+  def self.register_keyring(name, keyring)
+    Encrypted::Keyrings.register(name, keyring)
+  end
+
+  # Returns a keyring that IOStreams builds in, for `.encrypted` files, of the supplied type, built from the supplied
+  # keyword arguments, to register with `IOStreams.register_keyring`, or to supply to the `keyring` option of an
+  # `.encrypted` stream:
+  #   :raw_aes: wraps each data key with an AES-256 key that the application holds, as the raw AES keyring of every AWS
+  #     Encryption SDK does, so that they read the files it writes, given the same namespace, name and key:
+  #       namespace: [String] the namespace of the key, such as the name of the application.
+  #       name:      [String] the name of the key, which names this key forever, such as "files-2026-12".
+  #       key:       [String] the key, the Base64 text of 32 random bytes, such as `IOStreams.generate_key` returns.
+  #   :symmetric_encryption: wraps each data key with the primary cipher that the `symmetric-encryption` gem is
+  #     configured with, as for `.enc` files, so that only Ruby with the same configuration reads the files it writes.
+  #     It takes no arguments. Raises LoadError when the gem is not installed, `SymmetricEncryption::ConfigError` when
+  #     the gem has no cipher configured, and ArgumentError when the gem does not decrypt what its primary cipher
+  #     encrypts.
+  #   :aws_kms: wraps each data key with a key of AWS KMS, as the AWS KMS keyring of every AWS Encryption SDK does, so
+  #     that they, and the AWS Encryption CLI, read the files it writes, given the same key. Needs the `aws-sdk-kms` gem:
+  #       key_id:       [String] the ARN of the KMS key, by which every file it wraps a data key of names it, so only a
+  #                     keyring of the key ARN reads them, though an alias ARN, a key ID or an alias name also writes.
+  #       client:       [Aws::KMS::Client] the client that makes the requests, with its credentials and region.
+  #                     Default: a new client of the key ARN's region, with the credentials that the AWS SDK finds.
+  #       grant_tokens: [Array<String>] the grant tokens that each request supplies. Default: none
+  #
+  # Raises ArgumentError for a type that is not built in, naming those that are, or arguments that its keyring does not
+  # take. The message never shows a key. Raises LoadError for a type whose gem is not installed, such as `aws-sdk-kms`.
+  #
+  # Example:
+  #   IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
+  #   IOStreams.keyring(:symmetric_encryption)
+  #   IOStreams.keyring(:aws_kms, key_id: "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab")
+  def self.keyring(type, **)
+    Encrypted::Keyrings.build(type, **)
+  end
+
+  # Returns [String] a new key for a raw AES keyring, see `IOStreams.keyring`: 32 random bytes as Base64, 44 characters,
+  # to keep where the application keeps its secrets, for an application that has no key yet.
+  #
+  # Example:
+  #   IOStreams.generate_key
+  #   # => "q3W8m0uE1JQqk3n5yq8lT0m0bU4v5pQe2r9cJx7Gk1A="
+  def self.generate_key
+    Encrypted::Keyrings::RawAes.generate_key
+  end
+
   # Register a URI scheme and the path class that handles it
   #
   # For its paths to be stored with `IOStreams::Path#to_h`, the class returns the keyword arguments it was created with
@@ -685,6 +753,7 @@ module IOStreams
   # Register File extensions
   register_extension(:bz2, IOStreams::Bzip2)
   register_extension(:enc, IOStreams::SymmetricEncryption)
+  register_extension(:encrypted, IOStreams::Encrypted)
   register_extension(:gz, IOStreams::Gzip)
   register_extension(:gzip, IOStreams::Gzip)
   register_extension(:zip, IOStreams::Zip)

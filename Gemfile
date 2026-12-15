@@ -35,6 +35,7 @@ else
   gem "activerecord", activerecord
   gem "json", "< 3" if activerecord.start_with?("7.")
 end
+gem "aws-sdk-kms" # For the AWS KMS keyring of .encrypted files, see IOStreams::Encrypted::Keyrings::AwsKms.
 gem "aws-sdk-s3"
 gem "bzip2-ffi"
 gem "net-sftp"

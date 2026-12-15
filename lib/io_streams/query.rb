@@ -222,12 +222,22 @@ module IOStreams
               return yield(found, connection)
             end
           ensure
-            pool.checkin(connection)
+            checkin(pool, connection)
           end
         end
       end
 
       @model.with_connection(prevent_permanent_checkout: true) { |connection| yield(source(connection), connection) }
+    end
+
+    # Checks the connection that the read checked out back in to the pool, see #with_source, unless the pool no longer
+    # holds it. Active Record removes a connection from its pool when it throws it away, such as one whose transaction
+    # it could not end, as on JRuby once the server has ended the connection, since the rollback of AR-JDBC raises for
+    # it. `ActiveRecord::ConnectionAdapters::ConnectionPool#checkin` adds any connection that it is given to those that
+    # it hands out, so it would hand a removed one out again without counting it, one more than its size, which it
+    # never disconnects.
+    def checkin(pool, connection)
+      pool.checkin(connection) if pool.connections.include?(connection)
     end
 
     # Returns [ActiveRecord::ConnectionAdapters::AbstractAdapter] a connection of the pool for the read, see #with_source,

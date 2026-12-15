@@ -3,7 +3,7 @@ layout: default
 title: Upgrading
 heading: Upgrading IOStreams
 description: >-
-  What changes when upgrading IOStreams to v3.0, v2.2, v2.1 or v2.0, and the
+  What changes when upgrading IOStreams to v3.1, v3.0, v2.2, v2.1 or v2.0, and the
   security settings to review in your application when upgrading.
 ---
 
@@ -15,6 +15,44 @@ description: >-
 This page covers the changes that may need updates to your application when upgrading IOStreams,
 and the security issues to check. For every change in each release, see the
 [CHANGELOG](https://github.com/reidmorrison/iostreams/blob/main/CHANGELOG.md).
+
+## Upgrading to v3.1
+
+v3.1 adds `.encrypted` files, see [Encryption](encryption). It changes how a file is read and written only when its
+name holds `.encrypted`, so most applications upgrade without any code changes.
+
+### Files named `.encrypted` are decrypted and encrypted
+
+A file name whose `.encrypted` is its last extension, or is followed only by the extensions of other streams, such as
+`people.csv.encrypted` or `backup.encrypted.gz`, now names an `.encrypted` file, which IOStreams decrypts when reading
+it and encrypts when writing it. v3.0 did not know the extension, so it read and wrote such a file as it was stored,
+apart from the streams that follow it, such as the gzip of `backup.encrypted.gz`. A name whose `.encrypted` is followed
+by a format rather than a stream, such as `data.encrypted.csv`, is read and written as before, and so is every name
+when the application registers its own `.encrypted` extension with `IOStreams.register_extension`, which replaces
+IOStreams' own.
+
+So reading or copying such a file raises `ArgumentError` until a keyring is registered, and
+`IOStreams::Errors::MissingKey` when no registered keyring unwraps its data key, while writing one raises
+`ArgumentError` until a keyring is registered as `:default`. That includes the files that the
+[AWS Encryption CLI](encryption#other-languages-and-the-aws-encryption-cli) encrypts, which it names `.encrypted` by
+default, and which v3.0 copied as they were stored: v3.1 decrypts such a file only with a keyring of its key, and only
+when it was written in the unsigned suite 0x0478, raising `IOStreams::Errors::Corrupt` for the signed suite that the
+CLI writes by default.
+
+Fix: to handle such a file as v3.0 did, choose its streams yourself. Read and write a name that ends in `.encrypted`
+as it is stored with `#raw`, or copy it with `convert: false`, and name the other streams of a name such as
+`backup.encrypted.gz` with `#stream`:
+
+```ruby
+# Read the file as it is stored, without decrypting it
+data = IOStreams.path("people.csv.encrypted").raw.read
+
+# Copy the file as it is stored
+IOStreams.path("archive/people.csv.encrypted").copy_from("inbox/people.csv.encrypted", convert: false)
+
+# Decompress the file, without decrypting what it holds
+data = IOStreams.path("backup.encrypted.gz").stream(:gz).read
+```
 
 ## Upgrading to v3.0
 

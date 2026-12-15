@@ -31,6 +31,7 @@ module IOStreams
   # Formats registered with `IOStreams.register_extension`. Each one autoloads its own reader and writer.
   autoload :Bzip2,               "io_streams/bzip2"
   autoload :Encode,              "io_streams/encode"
+  autoload :Encrypted,           "io_streams/encrypted"
   autoload :Gzip,                "io_streams/gzip"
   autoload :Pgp,                 "io_streams/pgp"
   autoload :SymmetricEncryption, "io_streams/symmetric_encryption"
