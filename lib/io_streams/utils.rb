@@ -89,6 +89,10 @@ module IOStreams
     private_class_method :normalize_option_name
 
     # Lazy load dependent gem so that it remains a soft dependency.
+    #
+    # `require` does nothing once the gem is loaded, so call it before each use, rather than only when the module of the
+    # gem, such as `SymmetricEncryption`, is not defined: the version file of the gem defines that module without the
+    # rest of the gem, and Bundler loads it to evaluate the gemspec of a gem from a `path:` or `git:` source.
     def self.load_soft_dependency(gem_name, stream_type, require_name = gem_name)
       require require_name
     rescue LoadError => e

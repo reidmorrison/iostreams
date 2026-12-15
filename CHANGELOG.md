@@ -23,6 +23,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **A query that loses its connection no longer leaves that connection in the pool, beyond its size**, as one on PostgreSQL on JRuby did, such as when the server ended the connection while the rows were read. Active Record removes such a connection from its pool, since the rollback of AR-JDBC raises for it, and the read now leaves it out. Previously the read checked it back in, so the pool handed it out again without counting it: each connection lost this way let the pool hand out one more connection than its size, which `stat` did not count and `disconnect!` did not close.
+- **`.enc` and `.bz2` files are read and written when the application loads symmetric-encryption or bzip2-ffi from a `path:` or `git:` source of Bundler**, such as `gem "symmetric-encryption", path: "../symmetric-encryption"`. To evaluate the gemspec of such a gem, Bundler loads only its version file, which defines the module of the gem, `SymmetricEncryption` or `Bzip2::FFI`. IOStreams loaded the gem only when that module was not defined, so it raised `NameError`, such as `uninitialized constant SymmetricEncryption::Writer`. It now requires the gem each time, which does nothing once the gem is loaded.
 
 ## [3.0.0] - 2026-12-12
 

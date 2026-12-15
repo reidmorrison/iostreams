@@ -99,6 +99,22 @@ class Bzip2WriterTest < Minitest::Test
         assert_raises(ArgumentError) { IOStreams.path(file_name).stream(:bz2, block_size: 10).write(decompressed) }
         assert_equal "precious", File.read(file_name)
       end
+
+      # Bundler requires the version file of a gem from a `path:` or `git:` source as it evaluates its gemspec, which
+      # defines the module `Bzip2::FFI`, but not the rest of the gem. The test helper loads the gem, so the check is
+      # made in a process of its own.
+      it "loads bzip2-ffi when only its version is loaded" do
+        script = <<~RUBY
+          require "bzip2/ffi/version"
+          require "iostreams"
+          require "stringio"
+          output = StringIO.new("".b)
+          IOStreams::Bzip2::Writer.stream(output) { |io| io.write("data") }
+          print Bzip2::FFI::Reader.read(StringIO.new(output.string))
+        RUBY
+
+        assert_equal ["data"], run_script(script)
+      end
     end
   end
 end

@@ -40,7 +40,7 @@ module IOStreams
       # Raises `IOStreams::Errors::StreamFailure`, tagged the same way, for empty data, which the writer never writes,
       # since encrypting no data still writes the header, or a block of padding.
       def self.stream(input_stream, buffer_size: 16_384, version: nil, &block)
-        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming") unless defined?(::SymmetricEncryption)
+        Utils.load_soft_dependency("symmetric-encryption", ".enc streaming")
 
         begin
           input      = Input.new(input_stream)

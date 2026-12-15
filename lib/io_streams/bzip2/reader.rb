@@ -38,7 +38,7 @@ module IOStreams
       # damaged or cut short, see .failure_kind, and `IOStreams::Errors::StreamFailure`, tagged the same way, for empty
       # data, see Decompressor.
       def self.stream(input_stream, autoclose: false, first_only: false, small: false)
-        Utils.load_soft_dependency("bzip2-ffi", "Bzip2", "bzip2/ffi") unless defined?(::Bzip2::FFI)
+        Utils.load_soft_dependency("bzip2-ffi", "Bzip2", "bzip2/ffi")
 
         begin
           # bzip2-ffi calls `#close` on it when `autoclose: true`, and `#seek` when `first_only: true`.
