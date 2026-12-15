@@ -277,6 +277,30 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
         end
       end
 
+      it "answers nil for a wrapped data key cut short, or whose header has fields past its end, never raising" do
+        ciphertext = wrapped.ciphertext
+
+        ciphertext.bytesize.times do |length|
+          assert_nil keyring.unwrap([wrapped_key(ciphertext.byteslice(0, length))], context), "length #{length}"
+        end
+        256.times do |flags|
+          [1, 2, 3, 5, 17].each do |length|
+            forged = gem_header(0, flags) + Random.bytes(length)
+
+            assert_nil keyring.unwrap([wrapped_key(forged)], context), "flags #{flags}, #{length} bytes"
+          end
+        end
+      end
+
+      it "answers nil for a header whose key does not decompress, which the gem decrypts as it reads the header" do
+        key = SymmetricEncryption.cipher.binary_encrypt(Random.bytes(32), random_iv: true, header: true)
+        # The flag of compression, of the data that the key's own header encrypts.
+        key.setbyte(5, key.getbyte(5) | 0x80)
+        forged = gem_header(0, 0x60, Random.bytes(16), key) + Random.bytes(48)
+
+        assert_nil keyring.unwrap([wrapped_key(forged)], context)
+      end
+
       it "answers nil for a header with an auth tag under a cipher that is not authenticated, which the gem may not check" do
         iv     = Random.bytes(16)
         cipher = OpenSSL::Cipher.new("aes-128-cbc").encrypt
@@ -380,6 +404,51 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
 
           assert_kind_of IOStreams::Errors::MissingKey, error
         end
+      end
+
+      it "raises Ractor::IsolationError, as in a Ractor other than the main one, rather than answer nil" do
+        skip("#{RUBY_ENGINE} has no Ractors") unless defined?(Ractor)
+        wrapped
+        isolated = ->(*) { raise(Ractor::IsolationError, "can not get unshareable values from instance variables") }
+
+        SymmetricEncryption.stub(:cipher, isolated) do
+          error = assert_raises(Ractor::IsolationError) { keyring.unwrap([wrapped], context) }
+
+          refute_kind_of IOStreams::Errors::StreamError, error
+        end
+      end
+
+      it "raises a NoMethodError of a method that the gem lacks, rather than answer nil" do
+        wrapped
+
+        SymmetricEncryption::Header.stub(:new, Object.new) do
+          error = assert_raises(NoMethodError) { keyring.unwrap([wrapped], context) }
+
+          assert_equal :parse, error.name
+        end
+      end
+
+      it "unwraps in a Ractor other than the main one only by raising, since the gem's ciphers cannot be read there" do
+        skip("Ractors are checked from Ruby 4") unless defined?(Ractor) && RUBY_VERSION.to_i >= 4
+
+        script = <<~RUBY
+          require "symmetric-encryption"
+          require "iostreams"
+          SymmetricEncryption.cipher = SymmetricEncryption::Cipher.new(cipher_name: "aes-256-cbc", key: Random.bytes(32),
+                                                                       iv: Random.bytes(16), version: 1)
+          keyring = IOStreams.keyring(:symmetric_encryption)
+          context = Ractor.make_shareable(IOStreams::Encrypted::Context.new({}))
+          wrapped = Ractor.make_shareable(keyring.wrap(Random.bytes(32), context))
+          Warning[:experimental] = false
+          ractor = Ractor.new(keyring, wrapped, context) do |shared, key, pairs|
+            shared.unwrap([key], pairs).inspect
+          rescue StandardError => e
+            e.class.name
+          end
+          puts ractor.value
+        RUBY
+
+        assert_equal ["Ractor::IsolationError"], run_script(script)
       end
     end
 
@@ -692,6 +761,16 @@ class EncryptedSymmetricEncryptionKeyringTest < Minitest::Test
             assert_kind_of IOStreams::Errors::MissingKey, error
             assert_includes error.message, "which is wrapped with the Symmetric Encryption cipher of version 5: register a keyring"
           end
+        end
+      end
+
+      it "raises Ractor::IsolationError, rather than MissingKey, when the keyring raises it" do
+        skip("#{RUBY_ENGINE} has no Ractors") unless defined?(Ractor)
+        message  = EncryptedMessages.build("name,login\n", keyrings: [keyring])
+        isolated = ->(*) { raise(Ractor::IsolationError, "can not get unshareable values from instance variables") }
+
+        SymmetricEncryption.stub(:cipher, isolated) do
+          assert_instance_of Ractor::IsolationError, EncryptedMessages.read(message, keyring: keyring).last
         end
       end
 

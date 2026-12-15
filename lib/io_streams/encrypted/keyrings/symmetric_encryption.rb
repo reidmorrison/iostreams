@@ -111,8 +111,9 @@ module IOStreams
         # Raises `SymmetricEncryption::ConfigError`, tagged as `IOStreams::Errors::MissingKey`, when the gem has no
         # cipher configured to decrypt one of them with, but not the `SymmetricEncryption::UnknownVersionError`, a
         # `ConfigError`, of symmetric-encryption 5 for a version that is not configured, which only means that the data
-        # key is not one that it unwraps. One whose ciphertext is longer than MAX_CIPHERTEXT_LENGTH, so that it is not one
-        # that this keyring wrote, is skipped without asking the gem.
+        # key is not one that it unwraps. Raises any exception that the gem does not raise for a ciphertext that it does
+        # not decrypt, see #decrypt. One whose ciphertext is longer than MAX_CIPHERTEXT_LENGTH, so that it is not one that
+        # this keyring wrote, is skipped without asking the gem.
         #
         # Parameters
         #   wrapped_keys: [Array<IOStreams::Encrypted::WrappedKey>]
@@ -163,11 +164,11 @@ module IOStreams
         #
         # The gem's header names the cipher, as `SymmetricEncryption.decrypt` reads it, but without its encoding of the
         # ciphertext as text. Anyone can change a wrapped data key, which the gem does not check before it decrypts it, so
-        # whatever it raises for one means that it does not decrypt it: such as `SymmetricEncryption::CipherError` for a
-        # cipher that is not configured, `OpenSSL::Cipher::CipherError` for its padding, or `ArgumentError` for its IV,
-        # and from symmetric-encryption 5, `SymmetricEncryption::DecryptionError`, or `UnknownVersionError`, a
-        # `ConfigError`, for a cipher that is not configured. The gem raises any other `SymmetricEncryption::ConfigError`
-        # when the application has configured no cipher at all, a key that is missing.
+        # an exception that the gem raises for a ciphertext that it does not decrypt means that it is not a data key of
+        # this keyring, see #undecryptable?. The gem raises `SymmetricEncryption::ConfigError` when the application has
+        # configured no cipher at all, a key that is missing. Any other exception is raised as it is, rather than taken
+        # for a data key that is not this keyring's, such as `Ractor::IsolationError` in a Ractor other than the main one,
+        # which cannot read the gem's ciphers, or a `NoMethodError` once the gem no longer has a method that it calls.
         def decrypt(ciphertext)
           return if ciphertext.bytesize > MAX_CIPHERTEXT_LENGTH
 
@@ -181,12 +182,11 @@ module IOStreams
           return unless plaintext.bytesize == WRAPPED_LENGTH && plaintext.end_with?(MARKER)
 
           plaintext.byteslice(0, Suite::DATA_KEY_LENGTH).freeze
-        rescue ::SymmetricEncryption::ConfigError => e
-          return if symmetric_encryption5? && e.is_a?(::SymmetricEncryption::UnknownVersionError)
+        rescue StandardError => e
+          return if undecryptable?(e)
+          raise(Errors::MissingKey.tag(e)) if e.is_a?(::SymmetricEncryption::ConfigError)
 
-          raise(Errors::MissingKey.tag(e))
-        rescue StandardError
-          nil
+          raise
         end
 
         # Returns [true|false] whether the gem's header is of the form that #wrap has the gem write: with an IV, and
@@ -204,10 +204,50 @@ module IOStreams
           header.chunk_size.nil?
         end
 
+        # Returns [true|false] whether the gem raised the exception for a ciphertext that it does not decrypt: one that
+        # was changed, cut short, or encrypted with a key or a version of a cipher that it is not configured with, or
+        # that is not one of its ciphertexts at all.
+        #
+        # symmetric-encryption 5 raises `SymmetricEncryption::DecryptionError` for one, and
+        # `SymmetricEncryption::UnknownVersionError` for one whose header names the version of a cipher that is not
+        # configured. symmetric-encryption 4 has no exception of its own for one, but raises `CipherError` for a version
+        # that is not configured, and lets through the exceptions of OpenSSL, such as `OpenSSL::Cipher::CipherError` for
+        # its padding, or `ArgumentError` for its IV, of Zlib for a key in its header that is compressed, and of Ruby for
+        # a header whose fields run past the end of the data, a `TypeError`, or the `NoMethodError` of a method of nil.
+        def undecryptable?(exception)
+          case exception
+          when *undecryptable_classes
+            true
+          else
+            !symmetric_encryption5? && nil_method?(exception)
+          end
+        end
+
+        # Returns [Array<Class>] the classes of the exceptions that the gem raises for a ciphertext that it does not
+        # decrypt, see #undecryptable?, naming `SymmetricEncryption::CipherError` only for symmetric-encryption 4, since 5
+        # deprecates it.
+        def undecryptable_classes
+          if symmetric_encryption5?
+            [::SymmetricEncryption::DecryptionError, ::SymmetricEncryption::UnknownVersionError]
+          else
+            [::SymmetricEncryption::CipherError, ::OpenSSL::Cipher::CipherError, ::Zlib::Error, ::ArgumentError, ::TypeError]
+          end
+        end
+
         # Returns [true|false] whether the gem is symmetric-encryption 5 or later, which added
-        # `SymmetricEncryption::DecryptionError` and `UnknownVersionError`, and checks the auth tag of a header.
+        # `SymmetricEncryption::DecryptionError`, so that it raises it, or `UnknownVersionError`, for each ciphertext that
+        # it does not decrypt, and checks the auth tag of a header.
         def symmetric_encryption5?
           ::SymmetricEncryption.const_defined?(:DecryptionError, false)
+        end
+
+        # Returns [true|false] whether the exception is a `NoMethodError` of a method of nil, which symmetric-encryption 4
+        # raises for a field of its header that is past the end of the data, rather than of a method that the gem lacks.
+        def nil_method?(exception)
+          exception.is_a?(::NoMethodError) && exception.receiver.nil?
+        rescue ::ArgumentError
+          # A NoMethodError raised without a receiver.
+          false
         end
       end
     end
