@@ -115,6 +115,16 @@ module MyXz
 end
 ~~~
 
+The stream that a reader yields need only respond to `#read(length = nil, outbuf = nil)`, which returns up to `length`
+bytes, or the rest of the data without a length, and nil at the end of the data, like `IO#read`, and the stream that a
+writer yields need only respond to `#write`. IOStreams supplies the other methods of an IO, those that read, such as
+`#gets`, `#each_line`, `#readpartial` and `#eof?`, or that write, such as `#puts`, `#print`, `#printf` and `#<<`, to
+the block of the application, and to a format above yours, such as gzip for a file named `data.csv.gz.xz`, so that
+code that reads or writes a `.gz` file keeps working when the file name names your format instead. When the stream
+that your class yields lacks one of them, IOStreams passes on a stream of its own in its place, which reads yours 64
+KiB at a time, or writes to it, and passes every other method on to it, such as `#close`. A stream that already has
+them all, such as an IO, a `StringIO` or an `IOStreams::BlockReader`, is passed on as it is.
+
 Each class follows these rules:
 
 * **Declare its options** with `self.option_names`, so that a misspelled option raises `ArgumentError` when it is set,
@@ -165,6 +175,10 @@ module MyXz
   end
 end
 ~~~
+
+Yield the `IOStreams::BlockReader`, as above, rather than the reader of the library: it already has the methods of an
+IO, so it is passed on as it is, while the stream that IOStreams passes on in place of one that lacks them does not tag
+what your stream raises, since only your format knows what its exceptions mean.
 
 The tag keeps the exception of the library, so that code that rescues it by its class still works. Never call the
 block that the caller supplied within `.tag_failure`, since an exception that it raises is not a failure of the

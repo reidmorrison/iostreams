@@ -12,7 +12,100 @@ class StreamIOTest < Minitest::Test
     gpg: [{recipient: "receiver@example.org"}, {passphrase: "receiver_passphrase"}]
   }.freeze
 
+  # A format that an application registers, whose reader yields a stream that responds only to
+  # `#read(length = nil, outbuf = nil)`, and whose writer yields one that responds only to `#write`, which is all that
+  # docs/extending.md asks of a format. It reads and writes the data as it is. Registered as `.bare` only while a test
+  # runs, see #with_bare_format, so that the tests that check every registered stream do not see it.
+  module BareFormat
+    extend IOStreams::StreamFormat
+
+    # Reads the stream below it.
+    class Input
+      def initialize(io)
+        @io = io
+      end
+
+      def read(length = nil, outbuf = nil)
+        @io.read(length, outbuf)
+      end
+    end
+
+    # Writes to the stream below it.
+    class Output
+      def initialize(io)
+        @io = io
+      end
+
+      def write(data)
+        @io.write(data)
+      end
+    end
+
+    class Reader < IOStreams::Reader
+      def self.option_names
+        []
+      end
+
+      def self.stream(input_stream)
+        yield Input.new(input_stream)
+      end
+    end
+
+    class Writer < IOStreams::Writer
+      def self.option_names
+        []
+      end
+
+      def self.stream(output_stream)
+        yield Output.new(output_stream)
+      end
+    end
+
+    def self.reader_class
+      Reader
+    end
+
+    def self.writer_class
+      Writer
+    end
+
+    def self.compressed?
+      false
+    end
+
+    def self.encrypted?
+      false
+    end
+  end
+
+  # The helpers of the tests, which each `describe` includes, since it is a class of its own.
+  module Helpers
+    # Runs the block with BareFormat registered for `.bare`.
+    def with_bare_format
+      IOStreams.register_extension(:bare, BareFormat)
+      yield
+    ensure
+      IOStreams.deregister_extension(:bare)
+    end
+
+    # Returns [Array] the result of the block, and the stream that the supplied reader or writer class yielded while the
+    # block ran, when it was opened, see `IOStreams::StreamFormat#open_stream`.
+    def with_yielded_stream(klass, &)
+      yielded = nil
+      open    = klass.method(:open)
+      spy     = lambda do |*args, **kwargs, &block|
+        open.call(*args, **kwargs) do |io|
+          yielded = io
+          block.call(io)
+        end
+      end
+      [klass.stub(:open, spy, &), yielded]
+    end
+  end
+
   describe "the stream supplied to a reader block" do
+    include Helpers
+
     # More than one block of the data that most streams decompress at a time.
     let(:data) { Array.new(5000) { |i| "#{i},#{'x' * 20}\n" }.join }
 
@@ -97,6 +190,33 @@ class StreamIOTest < Minitest::Test
           assert_empty buffer
           assert_equal "", io.read
           assert_raises(EOFError) { io.readpartial(10) }
+        end
+      end
+
+      # The stream of a built-in format already has the methods of an IO, so it is not wrapped again.
+      it "is the stream that the reader of the #{name.inspect} stream yields" do
+        received, yielded = with_yielded_stream(format.reader_class) do
+          read_back(name, writer_options, reader_options) { |io| io }
+        end
+
+        refute_nil yielded
+        assert_same yielded, received
+      end
+
+      # The stream that a format of the application yields, see BareFormat, has the methods of an IO for the built-in
+      # format above it too, some of which call more than `#read`, such as `.enc`, which calls `#eof?`.
+      it "reads the #{name.inspect} stream from a format that an application registers" do
+        output = StringIO.new(+"".b)
+        with_bare_format do
+          IOStreams.stream(output).stream(name, **writer_options).stream(:bare).write(data)
+          received, yielded = with_yielded_stream(format.reader_class) do
+            IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).stream(:bare).reader do |io|
+              assert_equal data, io.read
+              io
+            end
+          end
+
+          assert_same yielded, received
         end
       end
     end
@@ -208,6 +328,8 @@ class StreamIOTest < Minitest::Test
   end
 
   describe "the stream supplied to a writer block" do
+    include Helpers
+
     # Every stream registered for a file name extension that both writes and reads.
     IOStreams.extensions.each_pair do |name, format|
       next unless format.reader_class && format.writer_class
@@ -294,6 +416,38 @@ class StreamIOTest < Minitest::Test
 
         assert_equal "id\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
       end
+
+      # The stream of a built-in format already has the methods of an IO, so it is not wrapped again.
+      it "is the stream that the writer of the #{name.inspect} stream yields" do
+        received, yielded = with_yielded_stream(format.writer_class) do
+          IOStreams.stream(StringIO.new(+"".b)).stream(name, **writer_options).writer do |io|
+            io.write("id\n")
+            io
+          end
+        end
+
+        refute_nil yielded
+        assert_same yielded, received
+      end
+
+      # The stream that a format of the application yields, see BareFormat, has the methods of an IO for the built-in
+      # format above it too.
+      it "writes the #{name.inspect} stream to a format that an application registers" do
+        output = StringIO.new(+"".b)
+        with_bare_format do
+          received, yielded = with_yielded_stream(format.writer_class) do
+            IOStreams.stream(output).stream(name, **writer_options).stream(:bare).writer do |io|
+              io.puts("id,name")
+              io << "1,Jack\n"
+              io
+            end
+          end
+
+          assert_same yielded, received
+        end
+
+        assert_equal "id,name\n1,Jack\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
+      end
     end
 
     it "writes nothing for an empty string, like an IO, for an uncompressed :enc stream" do
@@ -317,6 +471,256 @@ class StreamIOTest < Minitest::Test
       end
 
       assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", IOStreams.stream(StringIO.new(output.string)).stream(:enc).read
+    end
+  end
+
+  # The format yields a stream with only `#read` or `#write`, which IOStreams gives the other methods of an IO, so that
+  # code written for a `.gz` file keeps working when the file name names a format that an application registers.
+  describe "the stream of a format that an application registers" do
+    include Helpers
+
+    let(:text) { "id,name\n1,Jack\n2,Jill\n3,Bob\n" }
+
+    it "responds to the methods of an IO that write" do
+      output = StringIO.new(+"".b)
+      with_bare_format do
+        IOStreams.stream(output).stream(:bare).writer do |io|
+          assert_instance_of IOStreams::Writable::Adapter, io
+          assert_equal 8, io.write("id,", "name\n")
+          assert_same io, io << "1," << "Jack\n"
+          assert_nil io.print("2,", "Jill\n")
+          assert_nil io.puts("3,Bob", ["4,Ann"])
+          assert_nil io.printf("%<id>d,%<name>s\n", id: 5, name: "Zoe")
+        end
+      end
+
+      assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", output.string
+    end
+
+    it "responds to the methods of an IO that read" do
+      with_bare_format do
+        IOStreams.stream(StringIO.new(text)).stream(:bare).reader do |io|
+          assert_instance_of IOStreams::ChunkReader::Adapter, io
+          refute_predicate io, :eof?
+          assert_equal "id,name\n", io.gets
+          assert_equal "1,Jack\n", io.readline
+          assert_equal "2,", io.read(2)
+          assert_equal "J", io.readpartial(1)
+
+          lines = []
+          io.each_line { |line| lines << line }
+
+          assert_equal ["ill\n", "3,Bob\n"], lines
+        end
+
+        IOStreams.stream(StringIO.new(text)).stream(:bare).reader do |io|
+          assert_equal "id,name\n", io.gets
+          assert_equal ["1,Jack\n", "2,Jill\n", "3,Bob\n"], io.readlines
+        end
+
+        rows = IOStreams.stream(StringIO.new(text)).stream(:bare).reader { |io| CSV.new(io).to_a }
+
+        assert_equal [%w[id name], %w[1 Jack], %w[2 Jill], %w[3 Bob]], rows
+      end
+    end
+
+    it "reads the end of the data like an IO" do
+      with_bare_format do
+        IOStreams.stream(StringIO.new(text)).stream(:bare).reader do |io|
+          assert_equal text, io.read
+          assert_predicate io, :eof?
+          assert_nil io.gets
+          assert_raises(EOFError) { io.readline }
+          assert_empty io.readlines
+          assert_equal "", io.read
+          assert_nil io.read(10)
+          assert_raises(EOFError) { io.readpartial(10) }
+        end
+      end
+    end
+
+    it "reads and writes a path whose file name names the format, in each mode" do
+      Dir.mktmpdir do |dir|
+        with_bare_format do
+          path = IOStreams.path(dir, "people.csv.bare")
+          path.writer do |io|
+            io.puts("name,login")
+            io << "Jack,jjones\n"
+          end
+
+          assert_equal "name,login\nJack,jjones\n", File.read(File.join(dir, "people.csv.bare"))
+          assert_equal "name,login\n", path.reader(&:gets)
+
+          records = []
+          path.each(:hash) { |record| records << record }
+
+          assert_equal [{"name" => "Jack", "login" => "jjones"}], records
+
+          path.writer(:hash) { |io| io << {"name" => "Jill", "login" => "jsmith"} }
+          lines = []
+          path.each(:line) { |line| lines << line }
+
+          assert_equal ["name,login", "Jill,jsmith"], lines
+        end
+      end
+    end
+
+    it "keeps what was written when the writer block leaves with break" do
+      Dir.mktmpdir do |dir|
+        with_bare_format do
+          path   = IOStreams.path(dir, "people.csv.bare")
+          result = path.writer do |io|
+            io.puts("name,login")
+            break :stopped
+          end
+
+          assert_equal :stopped, result
+          assert_equal "name,login\n", File.read(File.join(dir, "people.csv.bare"))
+
+          line = path.reader do |io|
+            break io.gets
+          end
+
+          assert_equal "name,login\n", line
+        end
+      end
+    end
+
+    it "gives the methods of an IO to the format closest to the application, above a built-in one" do
+      output = StringIO.new(+"".b)
+      with_bare_format do
+        IOStreams.stream(output).stream(:bare).stream(:gz).writer do |io|
+          assert_instance_of IOStreams::Writable::Adapter, io
+          io.puts("id,name")
+        end
+
+        IOStreams.stream(StringIO.new(output.string)).stream(:bare).stream(:gz).reader do |io|
+          assert_instance_of IOStreams::ChunkReader::Adapter, io
+          assert_equal "id,name\n", io.gets
+          assert_predicate io, :eof?
+        end
+      end
+
+      assert_equal "id,name\n", IOStreams.stream(StringIO.new(output.string)).stream(:gz).read
+    end
+
+    it "is read and written through the encode stream, which has the methods of an IO, with #encoding" do
+      output = StringIO.new(+"".b)
+      with_bare_format do
+        IOStreams.stream(output).stream(:bare).encoding("Windows-1252").writer do |io|
+          assert_instance_of IOStreams::Encode::Writer, io
+          io.puts("café")
+        end
+
+        assert_equal "caf\xE9\n".b, output.string
+
+        IOStreams.stream(StringIO.new(output.string)).stream(:bare).encoding("Windows-1252:UTF-8").reader do |io|
+          assert_instance_of IOStreams::Encode::Reader, io
+          assert_equal "café\n", io.gets
+        end
+      end
+    end
+
+    describe "IOStreams::Writable::Adapter.for" do
+      it "wraps a stream that responds to #write alone, though Kernel gives every object a private #puts" do
+        stream = BareFormat::Output.new(StringIO.new)
+
+        assert_respond_to stream, :puts, include_all: true
+        refute_respond_to stream, :puts
+        assert_instance_of IOStreams::Writable::Adapter, IOStreams::Writable::Adapter.for(stream)
+      end
+
+      it "keeps the other methods of the stream that it wraps" do
+        stream = Class.new(BareFormat::Output) do
+          def flush
+            :flushed
+          end
+        end.new(StringIO.new)
+
+        assert_equal :flushed, IOStreams::Writable::Adapter.for(stream).flush
+      end
+
+      it "returns a stream that already has the methods of an IO that write as it is" do
+        string_io = StringIO.new
+        adapter   = IOStreams::Writable::Adapter.new(BareFormat::Output.new(string_io))
+
+        assert_same string_io, IOStreams::Writable::Adapter.for(string_io)
+        assert_same $stderr, IOStreams::Writable::Adapter.for($stderr)
+        assert_same adapter, IOStreams::Writable::Adapter.for(adapter)
+      end
+
+      it "returns a stream that does not respond to #write as it is" do
+        rows = []
+
+        assert_same rows, IOStreams::Writable::Adapter.for(rows)
+      end
+    end
+
+    describe "IOStreams::ChunkReader::Adapter.for" do
+      it "wraps a stream that responds to #read alone, though Kernel gives every object a private #gets" do
+        stream = BareFormat::Input.new(StringIO.new)
+
+        assert_respond_to stream, :gets, include_all: true
+        refute_respond_to stream, :gets
+        assert_instance_of IOStreams::ChunkReader::Adapter, IOStreams::ChunkReader::Adapter.for(stream)
+      end
+
+      it "keeps the other methods of the stream that it wraps" do
+        stream = Class.new(BareFormat::Input) do
+          def close
+            :closed
+          end
+        end.new(StringIO.new)
+
+        assert_equal :closed, IOStreams::ChunkReader::Adapter.for(stream).close
+      end
+
+      it "reads a stream whose #read takes only a length" do
+        stream = Class.new do
+          def initialize(io)
+            @io = io
+          end
+
+          def read(length = nil)
+            @io.read(length)
+          end
+        end.new(StringIO.new(text))
+        adapter = IOStreams::ChunkReader::Adapter.for(stream)
+
+        assert_equal "id,name\n", adapter.gets
+        assert_equal text.lines[1..], adapter.readlines
+      end
+
+      it "raises IOError like an IO once the stream is closed" do
+        string_io = StringIO.new(text)
+        stream    = Class.new(BareFormat::Input) do
+          define_method(:closed?) { string_io.closed? }
+        end.new(string_io)
+        adapter = IOStreams::ChunkReader::Adapter.for(stream)
+
+        assert_equal "id,name\n", adapter.gets
+        string_io.close
+
+        assert_predicate adapter, :closed?
+        assert_raises(IOError) { adapter.gets }
+      end
+
+      it "returns a stream that already has the methods of an IO that read as it is" do
+        string_io    = StringIO.new(text)
+        block_reader = IOStreams::BlockReader.new(BareFormat::Input.new(string_io))
+        adapter      = IOStreams::ChunkReader::Adapter.new(BareFormat::Input.new(string_io))
+
+        assert_same string_io, IOStreams::ChunkReader::Adapter.for(string_io)
+        assert_same $stdin, IOStreams::ChunkReader::Adapter.for($stdin)
+        assert_same block_reader, IOStreams::ChunkReader::Adapter.for(block_reader)
+        assert_same adapter, IOStreams::ChunkReader::Adapter.for(adapter)
+      end
+
+      it "returns a stream that does not respond to #read as it is" do
+        rows = [%w[id name]]
+
+        assert_same rows, IOStreams::ChunkReader::Adapter.for(rows)
+      end
     end
   end
 end

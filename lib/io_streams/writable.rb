@@ -145,10 +145,24 @@ module IOStreams
       text.bytesize >= newline.bytesize && text.byteslice(-newline.bytesize, newline.bytesize).b == newline
     end
 
-    # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, with the methods of Writable that it
-    # lacks. Every other method is the writer's own, such as `#flush`.
+    # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, or the stream that the writer of a
+    # format registered with `IOStreams.register_extension` yields, see `IOStreams::Builder#writer`, with the methods of
+    # Writable that it lacks. Every other method is the writer's own, such as `#flush`.
     class Adapter < SimpleDelegator
       include Writable
+
+      # Returns the supplied stream in an Adapter, or the stream itself when it already responds to each method of an
+      # IO that writes, those of Writable, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
+      # does not respond to `#write`, which an Adapter writes with.
+      #
+      # Only public methods count, since every object has the private `#print`, `#puts` and `#printf` of `Kernel`, which
+      # write to `$stdout`, rather than the stream.
+      def self.for(stream)
+        return stream unless stream.respond_to?(:write)
+        return stream if Writable.public_instance_methods(false).all? { |name| stream.respond_to?(name) }
+
+        new(stream)
+      end
 
       private
 

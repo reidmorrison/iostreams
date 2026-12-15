@@ -186,9 +186,10 @@ module IOStreams
       options[stream] if options
     end
 
-    # Yields the stream that reads the supplied stream through this pipeline. A stream whose failures name the file that
-    # it reads, such as zip, names it by the display name, such as the url of a path, see `IOStreams::Path#display_name`,
-    # otherwise by the file name, see `IOStreams::Reader.takes_display_name?`.
+    # Yields the stream that reads the supplied stream through this pipeline, with the methods of an IO that read, such
+    # as `#gets` and `#each_line`, whichever format yields it, see #io_like. A stream whose failures name the
+    # file that it reads, such as zip, names it by the display name, such as the url of a path, see
+    # `IOStreams::Path#display_name`, otherwise by the file name, see `IOStreams::Reader.takes_display_name?`.
     def reader(io_stream, display_name: nil, &)
       execute(:reader, pipeline, io_stream, display_name: display_name || file_name, &)
     end
@@ -206,7 +207,8 @@ module IOStreams
       nil
     end
 
-    # Yields the stream that writes to the supplied stream through this pipeline.
+    # Yields the stream that writes to the supplied stream through this pipeline, with the methods of an IO that write,
+    # such as `#puts` and `#<<`, whichever format yields it, see #io_like.
     #
     # The streams write bytes, those of a compressed or encrypted stream, or of text in the encoding set with
     # #encoding, which the supplied stream stores as they are, even when it converts the text written to it, such as a
@@ -532,19 +534,35 @@ module IOStreams
       raise(ArgumentError, "IOStreams call is missing mandatory block") if block.nil?
 
       pipeline = pipeline.except(:encode) if @rows_arguments
+      # The supplied stream is yielded as it is, since it belongs to the caller.
+      return block.call(io_stream) if pipeline.empty?
 
-      if pipeline.empty?
-        block.call(io_stream)
-      elsif pipeline.size == 1
-        stream, opts = pipeline.first
-        open_stream(type, stream, io_stream, opts, display_name: display_name, &block)
-      else
-        # Daisy chain multiple streams together
-        last = pipeline.keys.inject(block) do |inner, stream_sym|
-          ->(io) { open_stream(type, stream_sym, io, pipeline[stream_sym], display_name: display_name, &inner) }
-        end
-        last.call(io_stream)
+      # Daisy chain the streams together: each one reads or writes the stream that the one below it yields, see #io_like,
+      # and the one closest to the data the supplied stream, as it is.
+      *upper, lowest = pipeline.keys
+      inner = upper.inject(application_block(type, block)) do |above, stream|
+        ->(io) { open_stream(type, stream, io_like(type, io), pipeline[stream], display_name: display_name, &above) }
       end
+      open_stream(type, lowest, io_stream, pipeline[lowest], display_name: display_name, &inner)
+    end
+
+    # Returns [Proc] the block that the stream closest to the application yields to, which supplies the application's
+    # block with that stream with the methods of an IO, see #io_like, and with anything else that it yields, as it is,
+    # or the application's block itself when the stream reads or writes its rows, see #for_rows, which it yields as they
+    # are.
+    def application_block(type, block)
+      @rows_arguments ? block : ->(io, *others, **options) { block.call(io_like(type, io), *others, **options) }
+    end
+
+    # Returns the stream that a format yielded, for the stream above it or the application, with the methods of an IO
+    # that read (type: :reader) or write (:writer), such as `#gets` and `#puts`, whichever format yields it, since a path
+    # is configuration: code that reads or writes a `.gz` file keeps working when its file name names a format that an
+    # application registered, whose reader or writer need only yield a stream that responds to
+    # `#read(length = nil, outbuf = nil)` or `#write`, and so does a built-in format above it, such as `.enc`, which asks
+    # the stream below it for `#eof?`. A stream that already has them, such as that of a built-in format, is returned as it
+    # is, see `IOStreams::ChunkReader::Adapter.for` and `IOStreams::Writable::Adapter.for`.
+    def io_like(type, stream)
+      type == :reader ? ChunkReader::Adapter.for(stream) : Writable::Adapter.for(stream)
     end
 
     # Asks the stream's format to open its reader or writer, see `IOStreams::StreamFormat#open_stream`, the stream
