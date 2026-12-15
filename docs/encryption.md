@@ -20,7 +20,7 @@ is stored for a file outside the file itself, and only a holder of your key can 
 `.encrypted` files are compatible with the AWS Encryption SDK, so a program in another language can decrypt a file
 that IOStreams wrote, and IOStreams can read a file that it encrypted, see
 [Other languages and the AWS Encryption CLI](#other-languages-and-the-aws-encryption-cli). No gem is needed: Ruby's
-`openssl` encrypts on MRI, and the JDK on JRuby.
+`openssl` encrypts on MRI, and the JDK on JRuby. Only a keyring of AWS KMS needs a gem, `aws-sdk-kms`.
 
 ## Quick start
 
@@ -92,6 +92,7 @@ data key, and any one of them then reads the file. IOStreams has these types of 
 |------|-------------------------|----------------------------|
 | `:raw_aes` | An AES key of 256 bits that you keep, see [Raw AES keyrings](#raw-aes-keyrings) | Every AWS Encryption SDK, with a Raw AES keyring of the same namespace, name and key |
 | `:symmetric_encryption` | The ciphers that the symmetric-encryption gem is configured with, as for `.enc` files, see [Symmetric Encryption keyrings](#symmetric-encryption-keyrings) | None: only Ruby, with the same Symmetric Encryption configuration |
+| `:aws_kms` | A key of AWS KMS, see [AWS KMS keyrings](#aws-kms-keyrings) | Every AWS Encryption SDK, with an AWS KMS keyring of the same key, and the AWS Encryption CLI |
 
 Register each keyring under a name once, as your application starts:
 
@@ -195,6 +196,82 @@ Symmetric Encryption cipher of version 3: register a keyring of that key, see IO
   its tag, so it cannot decrypt the result. The keyring decrypts each data key that it wraps before the file is
   written, and raises `ArgumentError` when the gem does not return it, so that it never writes a file that cannot be
   read.
+
+### AWS KMS keyrings
+
+An AWS KMS keyring wraps the data key with a key of
+[AWS Key Management Service](https://docs.aws.amazon.com/kms/latest/developerguide/overview.html) (KMS), so the key
+itself never leaves KMS, and AWS's IAM decides who may use it. Add the `aws-sdk-kms` gem to your application's Gemfile,
+since IOStreams does not depend on it:
+
+~~~ruby
+gem "aws-sdk-kms"
+~~~
+
+Then build the keyring with the ARN of the key:
+
+~~~ruby
+keyring = IOStreams.keyring(:aws_kms, key_id: "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab")
+IOStreams.register_keyring(:default, keyring)
+~~~
+
+* `key_id` is the ARN of the key, which every file that it wraps a data key for records, so that a reader finds the key
+  by it. An alias, such as `alias/acme-files`, or the ARN of an alias, or the ID of a key, also writes files, but the
+  file records the ARN of the key that the alias named at the time, so only a keyring of that key ARN reads it, as in
+  every AWS Encryption SDK. Name the key by its key ARN to read and write with the same keyring.
+* `client` is the `Aws::KMS::Client` that makes the requests, for credentials, a region or an endpoint of your own,
+  or a stubbed client in tests. By default, IOStreams makes a client for the region of the ARN, with the credentials
+  that the AWS SDK finds in its environment, such as those of an IAM role.
+* `grant_tokens` is an Array of grant tokens that each request supplies, for a grant that KMS may not have made
+  effective yet.
+
+AWS rotates the material of a KMS key without changing its ARN, so a key that rotates automatically needs no change to
+the keyring, and files written before a rotation still read.
+
+**Permissions.** Writing a file needs permission for `kms:Encrypt` on the key, and reading one for `kms:Decrypt`, so a
+process that only reads files, or only writes them, can be given only the one it needs.
+
+**Encryption context.** The keyring sends the file's [encryption context](#encryption-context) to KMS as the KMS
+encryption context, which KMS authenticates with the data key, so a data key is unwrapped only for a file with the
+same context. AWS CloudTrail records it with each request, and a key policy or IAM policy can require a pair of it,
+such as a policy that lets a role decrypt only the files of one tenant:
+
+~~~json
+{
+  "Effect": "Allow",
+  "Action": "kms:Decrypt",
+  "Resource": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+  "Condition": {
+    "StringEquals": {
+      "kms:EncryptionContext:tenant": "42"
+    }
+  }
+}
+~~~
+
+**One request to KMS for every file** written or read, since each file has its own data key. KMS charges for each
+request, and limits how many it handles each second, so a job that reads or writes thousands of small files makes
+thousands of requests, which a raw AES keyring avoids, since it wraps each data key itself. To read a file that both
+keyrings wrap without a request to KMS, name the raw AES keyring with the `keyring` option, see
+[Choosing the keyrings that read a file](#choosing-the-keyrings-that-read-a-file).
+
+**Other languages.** Every AWS Encryption SDK reads the files with an AWS KMS keyring of the same key ARN, and so does
+the AWS Encryption CLI, see [Other languages and the AWS Encryption CLI](#other-languages-and-the-aws-encryption-cli):
+
+~~~
+aws-encryption-cli --decrypt-unsigned --input people.csv.encrypted --output . \
+  --wrapping-keys key=arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab \
+  --encryption-context tenant=42 --metadata-output ~/metadata
+~~~
+
+**Failures.** A request that KMS refuses, such as for a key that the credentials may not use, that is disabled or does
+not exist, or without credentials, raises the exception of the AWS SDK, such as
+`Aws::KMS::Errors::AccessDeniedException`, tagged as `IOStreams::Errors::MissingKey`, since the file cannot be read or
+written until the configuration changes. KMS that cannot be reached, or that cannot handle the request at the time,
+such as when it throttles requests, raises the exception tagged as `IOStreams::Errors::Unavailable`, once the AWS SDK
+has retried it, so that a job can be retried later, see [Failures](#failures).
+
+The keyring holds its client, so build it once, as your application starts, and share it between threads.
 
 ### Several keyrings on one file
 
@@ -328,13 +405,14 @@ A keyring has two names, which change for different reasons:
 | Name | Example | Chosen by | Stored | Changes |
 |------|---------|-----------|--------|---------|
 | The name it is registered as | `:default`, `:archive`, `:partner_acme` | Your application, in each environment | In your application's configuration, and as text by `Path#to_h`, never in a file | Freely: it says which keyring writes for a purpose |
-| The identity of its key | Raw AES: namespace `"acme"` and name `"files-2026-12"` | You, for each key | In every file, beside the wrapped data key | Never: every reader, in any language, finds the key by it |
+| The identity of its key | Raw AES: namespace `"acme"` and name `"files-2026-12"`. AWS KMS: the key ARN | You, for each key | In every file, beside the wrapped data key | Never: every reader, in any language, finds the key by it |
 
 * **A registered name describes a purpose,** never a key, so code and stored path settings name `:default` or
   `:archive`, and rotating a key changes configuration, not code.
 * **A key's identity names one key for good.** Never give new key material an old name: include the date or a
   version, such as `files-2026-12`. A keyring of the right name with the wrong key cannot unwrap the data key, so
   reading raises `MissingKey`.
+* **A KMS key keeps its ARN** when AWS rotates its key material, so nothing changes in IOStreams.
 
 ### Rotating a raw AES key
 
@@ -408,7 +486,8 @@ Keys that start with `aws-crypto-` are reserved for the AWS Encryption SDK, so w
 `.encrypted` files are compatible with the AWS Encryption SDK: IOStreams reads and writes version 2 of its
 [message format](https://github.com/awslabs/aws-encryption-sdk-specification), with framed content, so a file that
 IOStreams writes is decrypted by AWS's SDKs for C, .NET, Go, Java, JavaScript, Python and Rust, given a keyring that
-unwraps its data key, such as a Raw AES keyring of the same namespace, name and key. IOStreams checks this against
+unwraps its data key, such as a Raw AES keyring of the same namespace, name and key, or an AWS KMS keyring of the same
+key ARN. IOStreams checks this against
 AWS's decrypt test vectors, and in both directions against Python's SDK, whose script,
 [`test/encrypted_interop.py`](https://github.com/reidmorrison/iostreams/blob/main/test/encrypted_interop.py), is an
 example of decrypting and encrypting `.encrypted` files in Python. IOStreams is not one of AWS's SDKs, and AWS does
@@ -463,6 +542,13 @@ AES-256 holds up against a quantum computer, which roughly halves the strength o
 bits. A raw AES keyring never sends a key anywhere, so how a file travels to its store does not matter once it is
 encrypted.
 
+An AWS KMS keyring is only as safe from a quantum computer as Ruby's TLS, since the data key crosses TLS in clear: the
+keyring sends it to KMS to encrypt it, and KMS returns it to decrypt it. Traffic recorded now could be decrypted later,
+unless the connection agreed on its keys with a post-quantum key exchange. MRI does, with the hybrid X25519MLKEM768,
+when Ruby's OpenSSL is version 3.5 or later, since KMS supports it, while a Ruby built with an older OpenSSL, and JRuby
+on Java 21 or 25, use a classical key exchange. Java 27 adds the hybrid. See
+[Post-quantum readiness](security#post-quantum-readiness).
+
 ## Failures
 
 Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, tagged with the kind of failure, see
@@ -486,6 +572,12 @@ Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, ta
   service that cannot be reached, reading still asks the other keyrings, and raises that failure, rather than
   `MissingKey`, only when none of them unwraps a data key, preferring an `Unavailable` failure, since reading again
   later can succeed.
+
+* **`IOStreams::Errors::Unavailable`:** AWS KMS could not be reached, or could not handle a request of an
+  [AWS KMS keyring](#aws-kms-keyrings) at the time, such as when it throttles requests, so that reading or writing the
+  file again later can succeed. It tags the exception of the AWS SDK, such as
+  `Aws::KMS::Errors::ThrottlingException`, as `MissingKey` tags it for a request that KMS refuses, such as for a key
+  that the credentials may not use.
 
 * **`IOStreams::Errors::Corrupt`:** the file was changed, damaged or cut short, or more data follows its final frame,
   or it is not an `.encrypted` file at all, or its encryption context lacks a pair that the `context` option requires.

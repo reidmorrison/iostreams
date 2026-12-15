@@ -73,7 +73,7 @@ class EncryptedKeyringsTest < Minitest::Test
       it "raises for an unknown type, naming those that are built in" do
         error = assert_raises(ArgumentError) { IOStreams.keyring(:vault, address: "https://vault") }
 
-        assert_equal "Unknown type of keyring :vault. Types of keyring: :raw_aes, :symmetric_encryption", error.message
+        assert_equal "Unknown type of keyring :vault. Types of keyring: :raw_aes, :symmetric_encryption, :aws_kms", error.message
       end
     end
 

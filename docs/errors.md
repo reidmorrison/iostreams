@@ -154,7 +154,8 @@ The kinds of failure are modules that tag the exception that the storage, or the
   * `IOStreams::Errors::PermissionDenied`: the storage does not permit the access, or the credentials for it are
     missing or not valid.
   * `IOStreams::Errors::Unavailable`: the storage could not be reached, or could not handle the request at the time,
-    so that the same request can succeed when it is made again later.
+    so that the same request can succeed when it is made again later. So does AWS KMS, for an AWS KMS keyring of an
+    `.encrypted` file, see [AWS KMS keyrings](encryption#aws-kms-keyrings).
 * `IOStreams::Errors::StreamError`: a stream, such as gzip or zip, cannot read the data of the file. Every kind of
   failure of a stream includes it.
   * `IOStreams::Errors::Corrupt`: the data is not valid in the format of its stream: it is damaged, cut short, or
@@ -165,7 +166,8 @@ The kinds of failure are modules that tag the exception that the storage, or the
   * `IOStreams::Errors::MissingKey`: a key that reading the data needs is missing, or cannot be used: the secret key
     that decrypts a PGP file is not in the keyring, or its passphrase is missing or wrong, the public key that checks
     its signature is not in the keyring, no registered keyring unwraps a data key of an `.encrypted` file, or the
-    cipher of the version that encrypted an `.enc` file is not configured.
+    cipher of the version that encrypted an `.enc` file is not configured. Also when reading or writing an
+    `.encrypted` file with a key of AWS KMS that the credentials may not use, or that is disabled or does not exist.
 
 A failure of the storage is never a failure of a stream, so rescuing `NotFound` does not rescue a zip file without
 the file to read, which reading again will not fix.
@@ -338,6 +340,15 @@ The exception that each stream raises when it cannot read the data, which is tag
 | `.xlsx`, `.xlsm` | `IOStreams::Errors::StreamFailure` for a workbook of Excel 97-2003 (`.xls`) or one protected by a password, whose message says so; `Zip::Error` from rubyzip, which opens the spreadsheet, for any other file that is not a zip file; `IOStreams::Errors::StreamFailure` tagged as `MissingEntry` for a `sheet_name` that no worksheet has; or `IOStreams::Errors::StreamFailure` for a zip file without the parts of a spreadsheet, a part whose size or CRC32 is not the one that the spreadsheet records, a part whose XML is not well formed, is not UTF-8, or declares a document type, or a cell after Excel's last column, XFD | Never | Never |
 | `.pgp`, `.gpg` | `IOStreams::Pgp::Failure` for data that is not PGP data, is cut short, including a signature that is cut short, which gpg itself does not report, or was changed, such as integrity protection or a signature that does not match it, or for data without integrity protection, unless `ignore_mdc_error: true` is supplied | Never | `IOStreams::Pgp::Failure` for a secret key that is not in the keyring, a passphrase that is missing or wrong, or the public key of a signature that is not in the keyring |
 | `.parquet` | `RuntimeError` from the parquet gem, which raises it for a file that is not Parquet, or is damaged or cut short, or `IOStreams::Errors::StreamFailure` for a damaged file that makes the gem panic | Never | Never |
+
+An AWS KMS keyring of an `.encrypted` file, when reading or writing it, tags the exception of `aws-sdk-kms`, keeping its
+class: as `Unavailable` when KMS could not be reached, such as `Seahorse::Client::NetworkingError`, or could not handle
+the request at the time, such as `Aws::KMS::Errors::ThrottlingException`, `KMSInternalException`,
+`DependencyTimeoutException` or `KeyUnavailableException`, or a `429`, `500`, `502`, `503` or `504` response, once the
+AWS SDK has retried the request; and as `MissingKey` for any other request that KMS refuses, such as
+`Aws::KMS::Errors::AccessDeniedException`, `DisabledException` or `NotFoundException`, or without credentials,
+`Aws::Errors::MissingCredentialsError`. A wrapped data key that its key does not decrypt is not the keyring's, so
+reading raises `MissingKey` naming the key when no other keyring unwraps a data key of the file.
 
 The PGP stream tells why gpg failed from gpg's status, which does not depend on the locale. A PGP file that was not
 signed by the `signer`, or that gpg does not trust, raises `IOStreams::Pgp::Failure` without a kind of failure, since

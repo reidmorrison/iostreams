@@ -667,13 +667,21 @@ module IOStreams
   #     It takes no arguments. Raises LoadError when the gem is not installed, `SymmetricEncryption::ConfigError` when
   #     the gem has no cipher configured, and ArgumentError when the gem does not decrypt what its primary cipher
   #     encrypts.
+  #   :aws_kms: wraps each data key with a key of AWS KMS, as the AWS KMS keyring of every AWS Encryption SDK does, so
+  #     that they, and the AWS Encryption CLI, read the files it writes, given the same key. Needs the `aws-sdk-kms` gem:
+  #       key_id:       [String] the ARN of the KMS key, by which every file it wraps a data key of names it, so only a
+  #                     keyring of the key ARN reads them, though an alias ARN, a key ID or an alias name also writes.
+  #       client:       [Aws::KMS::Client] the client that makes the requests, with its credentials and region.
+  #                     Default: a new client of the key ARN's region, with the credentials that the AWS SDK finds.
+  #       grant_tokens: [Array<String>] the grant tokens that each request supplies. Default: none
   #
   # Raises ArgumentError for a type that is not built in, naming those that are, or arguments that its keyring does not
-  # take. The message never shows a key.
+  # take. The message never shows a key. Raises LoadError for a type whose gem is not installed, such as `aws-sdk-kms`.
   #
   # Example:
   #   IOStreams.keyring(:raw_aes, namespace: "acme", name: "files-2026-12", key: ENV.fetch("FILES_KEY"))
   #   IOStreams.keyring(:symmetric_encryption)
+  #   IOStreams.keyring(:aws_kms, key_id: "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab")
   def self.keyring(type, **)
     Encrypted::Keyrings.build(type, **)
   end
