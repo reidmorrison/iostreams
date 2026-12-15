@@ -11521,19 +11521,10 @@ module MyXz
     def self.stream(output_stream, level: 6)
       check(level: level)
       compressor = MyXzLibrary::Compressor.new(output_stream, level: level)
-      # A killed thread raises nothing, and runs its ensure blocks with the status "aborting". One that was already
-      # aborting when the block began, such as in an ensure block of its own, cannot be killed again.
-      aborting   = Thread.current.status == "aborting"
-      failed     = false
-      begin
+      # Ends the compressed data, without closing the output stream, which belongs to the caller, once the block
+      # returns, also when it leaves early, but not when it raises, or its thread is killed.
+      finish_or_abort(finish: -> { compressor.finish }) do
         yield(compressor)
-      rescue Exception # any exception, not only a StandardError, leaves the output incomplete
-        failed = true
-        raise
-      ensure
-        killed = !aborting && Thread.current.status == "aborting"
-        # Ends the compressed data without closing the output stream, which belongs to the caller.
-        compressor.finish unless failed || killed
       end
     end
   end
@@ -11569,9 +11560,14 @@ Each class follows these rules:
   beneath it without closing it, such as `Zlib::GzipWriter#finish` rather than `#close`.
 * **Keep what was written when the block leaves early,** such as with `break` or `return`, by finishing the output, and
   do not finish it when the block raises or its thread is killed, so that the output is not mistaken for a complete
-  file. Finish it in an `ensure`, as above, since `break` and `return` leave the block without running the code after
-  `yield`, and tell that the block raised by rescuing what it raises, since `$!` can hold an exception that the caller
-  is handling.
+  file. Yield within the class method `.finish_or_abort` of `IOStreams::Writer`, as above, rather than finishing the
+  output after `yield`, which `break` and `return` skip. It calls `finish:` once the block returns, including when it
+  leaves early, such as with `break`, `return` or `throw`, and calls `abort:` instead, when given, such as to discard
+  what was written, when the block raises any exception, or its thread is killed while it runs. A block that runs in a
+  thread that is already being killed, such as in an `ensure` of its own, cannot be killed again, so its output is
+  finished. Each is called with no arguments, and only one of them is called. It returns the result of the block. It
+  is a private class method, so call it on the writer itself, as above. Keep `abort:` from raising, since what it
+  raises replaces the exception of the block.
 * **Check the options of the writer with `self.check`,** which takes the same keyword arguments as `.stream`, for a
   value that cannot be written, a required option that is missing, or a gem that is not installed.
 
