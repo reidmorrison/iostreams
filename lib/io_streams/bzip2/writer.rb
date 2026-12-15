@@ -17,7 +17,9 @@ module IOStreams
       # and LoadError when the `bzip2-ffi` gem is not installed, so that they raise before a path opens its output, which
       # would replace an existing file, see `IOStreams::StreamFormat#check_stream`. Any `autoclose` can be written with.
       def self.check(autoclose: false, block_size: nil, work_factor: nil) # rubocop:disable Lint/UnusedMethodArgument
-        Utils.load_soft_dependency("bzip2-ffi", "Bzip2", "bzip2/ffi")
+        # Loads the gem unless its writer is defined, rather than its module, which its version file defines alone, or
+        # each time, since `require` in another Ractor waits for the main one, see `Utils.load_soft_dependency`.
+        Utils.load_soft_dependency("bzip2-ffi", "Bzip2", "bzip2/ffi") unless defined?(::Bzip2::FFI::Writer)
 
         unless block_size.nil? || (block_size.is_a?(Integer) && BLOCK_SIZES.cover?(block_size))
           raise(ArgumentError, "Invalid bzip2 block_size #{block_size.inspect}: supply an Integer from 1 (100k) to 9 (900k)")
