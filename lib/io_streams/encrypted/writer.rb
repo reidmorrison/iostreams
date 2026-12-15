@@ -35,7 +35,8 @@ module IOStreams
       # suite derives the key of its frames, and a commitment to its data key, which its header holds. The plaintext
       # is sealed one frame at a time, as it is written, so that only one frame is held at a time.
       #
-      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`.
+      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and to
+      # `#flush`, which does not write the frame in progress, see `IOStreams::Encrypted::Writer::Frames#flush`.
       #
       # The output stream is not closed, since it belongs to the caller.
       #
@@ -59,7 +60,7 @@ module IOStreams
       #   frame_length: [Integer]
       #     The number of bytes of plaintext in each frame, from 1 to 16 MiB, which the readers of every SDK read.
       #     Default: 65,536
-      def self.stream(output_stream, keyring: nil, context: nil, frame_length: nil)
+      def self.stream(output_stream, keyring: nil, context: nil, frame_length: nil, &)
         keyrings, context, frame_length = settings(keyring, context, frame_length)
         data_key   = SecureRandom.random_bytes(Suite::DATA_KEY_LENGTH).freeze
         message_id = SecureRandom.random_bytes(Header::MESSAGE_ID_LENGTH)
@@ -71,8 +72,7 @@ module IOStreams
         )
         output_stream.write(header.seal(keys.frame_key))
 
-        frames = Frames.new(output_stream, Body.new(keys.frame_key, message_id, frame_length))
-        Utils.finish_or_abort(finish: -> { frames.finish }) { yield frames }
+        Frames.write(output_stream, Body.new(keys.frame_key, message_id, frame_length), &)
       end
 
       # Returns [Array(Array, IOStreams::Encrypted::Context, Integer)] the keyrings, the encryption context and the frame
@@ -128,6 +128,21 @@ module IOStreams
       class Frames
         include Writable
 
+        # Yields the frames of the body, written to the output stream, as an IO, and writes the final frame, which holds
+        # the rest of the plaintext, once the block returns, including when it leaves early, such as with `break`. The
+        # final frame is not written when the block raises, or its thread is killed, see `IOStreams::Utils.finish_or_abort`.
+        # Returns the result of the block.
+        #
+        # Only this method writes the final frame, rather than the block that it yields to, since the final frame ends
+        # the message: a final frame written before the end of the plaintext would leave the frames that follow it
+        # outside the message, which no reader then reads.
+        def self.write(output_stream, body)
+          frames = new(output_stream, body)
+          Utils.finish_or_abort(finish: -> { frames.__send__(:finish) }) { yield frames }
+        end
+
+        private_class_method :new
+
         def initialize(output_stream, body)
           @output_stream = output_stream
           @body          = body
@@ -135,19 +150,45 @@ module IOStreams
           @buffer        = String.new(encoding: Encoding::BINARY)
         end
 
-        # Writes the final frame, which holds the rest of the plaintext.
-        def finish
-          @output_stream.write(@body.seal_final(@buffer))
-          @buffer = String.new(encoding: Encoding::BINARY)
+        # Returns self, as `IO#flush` returns the IO, once the output stream is flushed, when it has `#flush`, as a File
+        # does, while the stream of a zip entry does not. Takes no arguments, as `IO#flush`.
+        #
+        # It does not write the frame in progress, so the plaintext written since the last frame that was written, up to
+        # the frame length, is not in the output after a flush: it is written once more plaintext follows it, or as the
+        # final frame when the block returns. Every frame but the final one holds exactly the frame length of plaintext,
+        # since a frame records no length of its own, and only the final frame, which ends the message, may hold less,
+        # see `IOStreams::Encrypted::Body`.
+        #
+        # Raises IOError once the final frame is written, as `IO#flush` does once the IO is closed.
+        def flush
+          check_open
+          @output_stream.flush if @output_stream.respond_to?(:flush)
+          self
         end
 
         private
+
+        # Writes the final frame, which holds the rest of the plaintext, after which no more can be written, see .write.
+        def finish
+          @output_stream.write(@body.seal_final(@buffer))
+          @buffer = nil
+        end
+
+        # Raises IOError once the final frame is written, see #finish, as an IO raises once it is closed, since plaintext
+        # written then would be lost, or be written after the end of the message.
+        def check_open
+          return if @buffer
+
+          raise(IOError, "The stream of the .encrypted writer is finished, since its block returned and its final frame " \
+                         "is written: write to it only within the block")
+        end
 
         # Returns [Integer] the number of bytes of plaintext written.
         #
         # Seals each frame from the data itself, without copying more of it than one frame at a time, so that a large
         # write, such as of a whole file as one String, does not hold a copy of it.
         def write_data(data)
+          check_open
           size   = data.bytesize
           offset = 0
           unless @buffer.empty?

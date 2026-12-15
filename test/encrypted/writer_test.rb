@@ -165,6 +165,78 @@ class EncryptedWriterTest < Minitest::Test
       end
     end
 
+    describe "the stream" do
+      let(:path) { IOStreams.path(dir, "people.csv.encrypted").option(:encrypted, frame_length: 16) }
+
+      # Returns [Integer] the bytes of the file that hold its header and the supplied number of frames, not the final one.
+      def frames_size(count)
+        EncryptedMessages.header_length(File.binread(path.to_s)) + (count * (EncryptedMessages::FRAME_OVERHEAD + 16))
+      end
+
+      it "flushes the frames written so far to the file, but not the frame in progress, and returns itself" do
+        path.writer do |io|
+          io << ("a" * 20)
+
+          assert_same io, io.flush
+          assert_equal frames_size(1), File.size(path.to_s)
+
+          # Its frame is full, but is written only once more plaintext follows it, which the final frame could hold.
+          io << ("b" * 12)
+          io.flush.flush
+
+          assert_equal frames_size(1), File.size(path.to_s)
+          io.flush.puts("c")
+
+          assert_raises(ArgumentError) { io.flush(true) }
+        end
+
+        assert_equal "#{'a' * 20}#{'b' * 12}c\n", path.read
+      end
+
+      it "flushes within a stream that has no #flush, such as that of a zip entry" do
+        path = IOStreams.path(dir, "people.csv.encrypted.zip")
+        path.writer do |io|
+          io.puts("id,name")
+
+          assert_same io, io.flush.flush
+          io.flush.puts("1,Jack")
+        end
+
+        assert_equal "id,name\n1,Jack\n", path.read
+      end
+
+      # The final frame ends the message, so a final frame written within the block would leave what follows it outside
+      # the message.
+      it "has no #finish, since only the writer writes the final frame, once the block returns" do
+        path.writer do |io|
+          io << ("a" * 20)
+
+          assert_raises(NoMethodError) { io.finish }
+          io << ("b" * 20)
+        end
+
+        assert_equal "#{'a' * 20}#{'b' * 20}", path.read
+      end
+
+      it "raises once the block returns, rather than losing what is written, or writing it after the final frame" do
+        output = StringIO.new(+"".b)
+        stream = IOStreams.stream(output).stream(:encrypted, frame_length: 16).writer do |io|
+          io << "id,name\n"
+          io
+        end
+        message = output.string.dup
+
+        [-> { stream << ("a" * 40) }, -> { stream.write("") }, -> { stream.flush }].each do |call|
+          error = assert_raises(IOError) { call.call }
+
+          assert_equal "The stream of the .encrypted writer is finished, since its block returned and its final frame " \
+                       "is written: write to it only within the block", error.message
+        end
+        assert_equal message, output.string
+        assert_equal "id,name\n", read(output.string)
+      end
+    end
+
     describe ".check" do
       let(:path) { IOStreams.path(dir, "people.csv.encrypted") }
 

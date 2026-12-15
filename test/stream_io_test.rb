@@ -12,6 +12,9 @@ class StreamIOTest < Minitest::Test
     gpg: [{recipient: "receiver@example.org"}, {passphrase: "receiver_passphrase"}]
   }.freeze
 
+  # The streams whose writer yields a stream without `#flush`, since the writer of its gem has none.
+  WITHOUT_FLUSH = %i[xlsm xlsx zip zst].freeze
+
   # A format that an application registers, whose reader yields a stream that responds only to
   # `#read(length = nil, outbuf = nil)`, and whose writer yields one that responds only to `#write`, which is all that
   # docs/extending.md asks of a format. It reads and writes the data as it is. Registered as `.bare` only while a test
@@ -362,6 +365,7 @@ class StreamIOTest < Minitest::Test
           path.writer do |io|
             io.puts("id,name")
             # Not every stream has `#flush`, such as that of zip, whose gem's writer has none.
+            assert_equal !WITHOUT_FLUSH.include?(name), io.respond_to?(:flush)
             flushed = io.respond_to?(:flush) ? io.flush : io
 
             assert_same io, flushed
