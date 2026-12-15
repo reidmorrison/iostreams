@@ -20,16 +20,16 @@ module IOStreams
       # and as its provider information the version of the cipher that wrapped it, as decimal text, such as "3", which
       # only names the cipher in the message of a failure. Its ciphertext is what the gem returned.
       #
-      # The wrapped data key is only as strong as the gem's cipher. AES-256-CBC, the default of symmetric-encryption 4,
-      # is not authenticated: a wrapped data key that was changed either does not decrypt, so the reader raises
-      # MissingKey, or decrypts to another data key, which the key commitment of the message rejects as Corrupt.
-      # AES-256-GCM, the default of symmetric-encryption 5, which is the first to decrypt it, is authenticated: a wrapped
-      # data key that was changed does not decrypt. The application's other ciphertexts of the same keys are told apart
-      # by MARKER, which stops the gem's ciphertext of a value that the application encrypted, such as an attribute of a
-      # record, from serving as the wrapped data key of a message that anyone could write. That leaves, under either
-      # default, its ciphertext of a value that ends in MARKER, which only binary data can, and under a cipher in a
-      # stream mode, such as aes-256-cfb, its ciphertexts of a few values that someone knows. Nor does it authenticate
-      # the encryption context with the data key, as a raw AES keyring does, though the tag of the header still does.
+      # The wrapped data key is only as strong as the gem's cipher. The gem's default, AES-256-CBC, is not authenticated:
+      # a wrapped data key that was changed either does not decrypt, so the reader raises MissingKey, or decrypts to
+      # another data key, which the key commitment of the message rejects as Corrupt. AES-256-GCM, which
+      # symmetric-encryption 5 is the first to decrypt, and generates new keys for, is authenticated: a wrapped data key
+      # that was changed does not decrypt. The application's other ciphertexts of the same keys are told apart by MARKER,
+      # which stops the gem's ciphertext of a value that the application encrypted, such as an attribute of a record,
+      # from serving as the wrapped data key of a message that anyone could write. That leaves, under either cipher, its
+      # ciphertext of a value that ends in MARKER, which only binary data can, and under a cipher in a stream mode, such
+      # as aes-256-cfb, its ciphertexts of a few values that someone knows. Nor does it authenticate the encryption
+      # context with the data key, as a raw AES keyring does, though the tag of the header still does.
       #
       # Only Ruby with the same Symmetric Encryption configuration unwraps the data keys that it wraps.
       #
@@ -43,8 +43,8 @@ module IOStreams
 
         # The 16 bytes that follow the data key in what the gem encrypts, a block of AES, which tell its ciphertext apart
         # from the gem's ciphertexts of the application's own values: no UTF-8 text holds them, since it never holds the
-        # bytes 0xFF and 0xFE. They follow the data key, since a cipher in CBC mode, the default of symmetric-encryption
-        # 4, lets anyone who knows the first block of a value change it, by changing the IV, but not a later one.
+        # bytes 0xFF and 0xFE. They follow the data key, since a cipher in the gem's default mode, CBC, lets anyone who
+        # knows the first block of a value change it, by changing the IV, but not a later one.
         MARKER = "\xFF\xFEIOStreams key\x00".b.freeze
 
         # The number of bytes that the gem encrypts for each data key.
@@ -76,13 +76,9 @@ module IOStreams
                                  "#{arguments.keys.map(&:inspect).join(', ')}")
           end
 
-          # Loads the gem unless its header is defined, which `symmetric_encryption/core` declares, and the keyring uses,
-          # rather than its module, which its version file defines alone, so that an application that loads only the core
-          # of the gem does not get the rest, such as its Rails hooks, and not each time, since `require` in another
-          # Ractor waits for the main one, see `Utils.load_soft_dependency`.
-          unless defined?(::SymmetricEncryption::Header)
-            Utils.load_soft_dependency("symmetric-encryption", "the :symmetric_encryption keyring of .encrypted files")
-          end
+          # Loads the gem as `.enc` does, only its core, which holds its ciphers and their header, and only when the
+          # application has not loaded it.
+          ::IOStreams::SymmetricEncryption.load_gem(purpose: "the :symmetric_encryption keyring of .encrypted files")
           encrypt(::SymmetricEncryption.cipher, SecureRandom.random_bytes(Suite::DATA_KEY_LENGTH))
           freeze
         end
@@ -216,27 +212,31 @@ module IOStreams
         #
         # symmetric-encryption 5 raises `SymmetricEncryption::DecryptionError` for one, and
         # `SymmetricEncryption::UnknownVersionError` for one whose header names the version of a cipher that is not
-        # configured. symmetric-encryption 4 has no exception of its own for one, but raises `CipherError` for a version
-        # that is not configured, and lets through the exceptions of OpenSSL, such as `OpenSSL::Cipher::CipherError` for
-        # its padding, or `ArgumentError` for its IV, of Zlib for a key in its header that is compressed, and of Ruby for
-        # a header whose fields run past the end of the data, a `TypeError`, or the `NoMethodError` of a method of nil.
+        # configured. symmetric-encryption 4 raises its own exception only for a version that is not configured, and
+        # lets through those of OpenSSL, Zlib and Ruby for the rest, see #undecryptable_by_4?.
         def undecryptable?(exception)
-          case exception
-          when *undecryptable_classes
-            true
-          else
-            !symmetric_encryption5? && nil_method?(exception)
-          end
+          return undecryptable_by_4?(exception) unless symmetric_encryption5?
+
+          exception.is_a?(::SymmetricEncryption::DecryptionError) ||
+            exception.is_a?(::SymmetricEncryption::UnknownVersionError)
         end
 
-        # Returns [Array<Class>] the classes of the exceptions that the gem raises for a ciphertext that it does not
-        # decrypt, see #undecryptable?, naming `SymmetricEncryption::CipherError` only for symmetric-encryption 4, since 5
-        # deprecates it.
-        def undecryptable_classes
-          if symmetric_encryption5?
-            [::SymmetricEncryption::DecryptionError, ::SymmetricEncryption::UnknownVersionError]
+        # Returns [true|false] whether symmetric-encryption 4 raised the exception for a ciphertext that it does not
+        # decrypt. It raises `SymmetricEncryption::CipherError`, which 5 deprecates, for a version that is not
+        # configured, and lets through the exceptions of OpenSSL, such as `OpenSSL::Cipher::CipherError` for its padding,
+        # `ArgumentError` for its IV, and before version 4 of the openssl gem, a `RuntimeError` for the name of a cipher
+        # that it does not support, which a key in the header names in a header of its own, since the gem decrypts that
+        # key as it reads the header; of Zlib for such a key that is compressed; and of Ruby for a header whose fields run
+        # past the end of the data, a `TypeError`, or the `NoMethodError` of a method of nil.
+        def undecryptable_by_4?(exception)
+          case exception
+          when ::SymmetricEncryption::CipherError, ::OpenSSL::Cipher::CipherError, ::Zlib::Error, ::ArgumentError, ::TypeError
+            true
+          when ::NoMethodError
+            nil_receiver?(exception)
           else
-            [::SymmetricEncryption::CipherError, ::OpenSSL::Cipher::CipherError, ::Zlib::Error, ::ArgumentError, ::TypeError]
+            # Only the RuntimeError itself, not a subclass of it, such as `Ractor::IsolationError`.
+            exception.instance_of?(::RuntimeError) && exception.message.start_with?("unsupported cipher algorithm")
           end
         end
 
@@ -247,10 +247,10 @@ module IOStreams
           ::SymmetricEncryption.const_defined?(:DecryptionError, false)
         end
 
-        # Returns [true|false] whether the exception is a `NoMethodError` of a method of nil, which symmetric-encryption 4
-        # raises for a field of its header that is past the end of the data, rather than of a method that the gem lacks.
-        def nil_method?(exception)
-          exception.is_a?(::NoMethodError) && exception.receiver.nil?
+        # Returns [true|false] whether the NoMethodError is of a method of nil, which symmetric-encryption 4 calls for a
+        # field of its header that is past the end of the data, rather than of a method that the gem lacks.
+        def nil_receiver?(exception)
+          exception.receiver.nil?
         rescue ::ArgumentError
           # A NoMethodError raised without a receiver.
           false

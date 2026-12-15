@@ -179,12 +179,12 @@ Symmetric Encryption cipher of version 3: register a keyring of that key, see IO
   ~~~
 
 * **The file is encrypted with AES-256-GCM** in authenticated frames, whatever the gem's cipher, which only wraps its
-  data key. A wrapped data key is as strong as that cipher. AES-256-CBC, the default of symmetric-encryption 4, does
-  not detect a change to it, but the file does: a wrapped data key that was changed either does not decrypt, which
-  raises `MissingKey`, or decrypts to another data key, which the file's key commitment rejects as `Corrupt`.
-  AES-256-GCM, the default of symmetric-encryption 5, detects it, so a wrapped data key that was changed does not
-  decrypt, which raises `MissingKey`. Unlike a raw AES keyring, it does not authenticate the encryption context with
-  the wrapped data key, though the file's header still authenticates it.
+  data key. A wrapped data key is as strong as that cipher. The gem's default, AES-256-CBC, does not detect a change
+  to it, but the file does: a wrapped data key that was changed either does not decrypt, which raises `MissingKey`,
+  or decrypts to another data key, which the file's key commitment rejects as `Corrupt`. AES-256-GCM, which
+  symmetric-encryption 5 generates new keys for, detects it, so a wrapped data key that was changed does not decrypt,
+  which raises `MissingKey`. Unlike a raw AES keyring, it does not authenticate the encryption context with the
+  wrapped data key, though the file's header still authenticates it.
 * **Your application's other values are not data keys.** The same keys encrypt your application's own values, such
   as encrypted attributes, whose ciphertext someone may be able to read, and a ciphertext of a value that they know,
   in a file that they wrote, would let them choose its data key, and so its contents, without holding a key. So the
@@ -196,12 +196,12 @@ Symmetric Encryption cipher of version 3: register a keyring of that key, see IO
   with a raw AES keyring alone, such as with `keyring: :raw_aes`.
 * **The gem must decrypt what it encrypts.** The keyring works with symmetric-encryption 4.6 and 5.0. 4.6 encrypts
   with `aes-256-gcm`, but does not keep its tag, so it cannot decrypt the result, while 5.0 keeps the tag and checks
-  it, so from 5.0, `aes-256-gcm`, its default, wraps data keys, and detects a change to one. The keyring decrypts each
-  data key that it wraps before the file is written, and raises `ArgumentError` when the gem does not return it, so
-  that it never writes a file that cannot be read. A data key that `aes-256-cbc` wraps reads with either version, but
-  one that `aes-256-gcm` wraps reads only with 5.0, so that 4.6 raises `MissingKey` for its file, naming the version of
-  the cipher: move every server that reads the files to symmetric-encryption 5.0 before `aes-256-gcm` becomes the
-  primary cipher.
+  it, so from 5.0, `aes-256-gcm`, the cipher of the keys that it generates, wraps data keys too, and detects a change
+  to one. The keyring decrypts each data key that it wraps before the file is written, and raises `ArgumentError` when
+  the gem does not return it, so that it never writes a file that cannot be read. A data key that `aes-256-cbc` wraps
+  reads with either version, but one that `aes-256-gcm` wraps reads only with 5.0, so that 4.6 raises `MissingKey` for
+  its file, naming the version of the cipher: move every server that reads the files to symmetric-encryption 5.0
+  before `aes-256-gcm` becomes the primary cipher.
 
 ### AWS KMS keyrings
 
