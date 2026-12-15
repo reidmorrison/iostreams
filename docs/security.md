@@ -279,13 +279,16 @@ differ in what they detect when a file was changed:
   changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
-* **`.enc` has no integrity check of its own.** No released version of Symmetric Encryption, up to 4.6.0, the
-  latest, writes a MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only when
-  it happens to break the gzip compression of the data or the padding of the cipher, neither of which is meant to
-  detect a deliberate change. Prefer `.encrypted` for new files, see [Moving from `.enc`](encryption#moving-from-enc), or, once it is
-  released, Symmetric Encryption 5.0.0, which authenticates a file that it encrypts with an authenticated cipher, such
-  as AES-256-GCM, and to which IOStreams hands `.enc` files once it is installed, see
-  [Symmetric Encryption files](extensions#symmetric-encryption).
+* **`.enc` is authenticated only by Symmetric Encryption 5, with an authenticated cipher.** Symmetric Encryption 4,
+  up to 4.6.0, writes no MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only
+  when it happens to break the gzip compression of the data or the padding of the cipher, neither of which is meant
+  to detect a deliberate change. Symmetric Encryption 5.0.0, to which IOStreams hands `.enc` files once it is
+  installed, authenticates a file that it encrypts with an authenticated cipher, such as AES-256-GCM, and raises
+  `IOStreams::Errors::Corrupt` for one that was changed or cut short. It encrypts with the cipher of the gem's
+  configuration, which is AES-256-CBC unless the configuration names another, such as AES-256-GCM, for which 5.0.0
+  generates new keys, or with the one that `option(:enc, cipher_name: "aes-256-gcm")` names, see
+  [Symmetric Encryption files](extensions#symmetric-encryption). Prefer `.encrypted` for new files, see
+  [Moving from `.enc`](encryption#moving-from-enc), or Symmetric Encryption 5 with an authenticated cipher.
 
 For how each one holds up against a future quantum computer, see [Post-quantum readiness](#post-quantum-readiness).
 

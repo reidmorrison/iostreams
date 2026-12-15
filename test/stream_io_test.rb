@@ -412,6 +412,14 @@ class StreamIOTest < Minitest::Test
       end
 
       it "writes the text of each object, and the separators of #print, like an IO, for the #{name.inspect} stream" do
+        # When it compresses, the writer of symmetric-encryption 5's format yields a `Zlib::GzipWriter`, which has every
+        # method of an IO that writes, so IOStreams supplies none of them, and JRuby's own `Zlib::GzipWriter#print`
+        # ignores `$,`, which is deprecated since Ruby 2.7.
+        if name == :enc && defined?(JRuby) && writer_options.fetch(:compress, true) &&
+           ::SymmetricEncryption.const_defined?(:IOStreams, false)
+          skip("JRuby's Zlib::GzipWriter#print ignores $,")
+        end
+
         # The separators are set only while #print writes, since `$,` also separates the values of `Array#join`, which
         # the gems of some streams call to build their output, such as that of a zip file.
         write = lambda do |io|

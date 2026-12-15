@@ -86,6 +86,12 @@ the gem's exception, such as `OpenSSL::Cipher::CipherError`, which version 5 no 
 [What each stream raises](errors#what-each-stream-raises). See the gem's own upgrade notes for the rest of what
 version 5 changes.
 
+IOStreams v3.0 also reads and writes `.enc` files with symmetric-encryption 5, but raises
+`IOStreams::Errors::MissingKey` rather than `IOStreams::Errors::Corrupt` for one that is corrupt, cut short or not
+encrypted, since version 5 raises `SymmetricEncryption::DecryptionError` where version 4 raised
+`OpenSSL::Cipher::CipherError`. So with IOStreams v3.0, keep `gem "symmetric-encryption", "~> 4.6"`, or upgrade
+IOStreams to v3.1.
+
 An application that registers the format of symmetric-encryption 5 for `.enc` itself, as the gem's documentation
 tells an application of IOStreams v3.0 to do, can remove that registration, since v3.1 hands `.enc` to the gem without
 it, or keep it, which works as before:
@@ -95,11 +101,11 @@ it, or keep it, which works as before:
 IOStreams.register_extension(:enc, SymmetricEncryption::IOStreams::Format)
 ~~~
 
-v3.1 loads `symmetric_encryption/core` when the application has not loaded the gem, rather than `symmetric-encryption`
-as v3.0 did, which also loads the gem's integration with Rails and Active Record. It loads it when it is first asked
-for the reader or writer of `.enc`, such as to check options set for `.enc`, rather than only when reading or writing.
-An application that uses the gem with Rails loads it as it starts, such as with `Bundler.require`, which is
-unchanged.
+For `.enc`, v3.1 loads `symmetric_encryption/core` when the application has not loaded the gem, rather than
+`symmetric-encryption` as v3.0 did, which also loads the gem's integration with Rails and Active Record. It loads it
+when it is first asked for the reader or writer of `.enc`, such as to check options set for `.enc`, rather than only
+when reading or writing. An application that uses the gem with Rails loads it as it starts, such as with
+`Bundler.require`, which is unchanged.
 
 ## Upgrading to v3.0
 

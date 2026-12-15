@@ -18,6 +18,12 @@ module IOStreams
     autoload :Version4, "io_streams/symmetric_encryption/version4"
     autoload :Writer,   "io_streams/symmetric_encryption/writer"
 
+    # The file of the `symmetric-encryption` gem that IOStreams requires, see .load_gem.
+    GEM_FEATURE = "symmetric_encryption/core"
+    # What this format needs the gem for, which the message of the LoadError names when it is not installed.
+    PURPOSE = ".enc streaming"
+    private_constant :GEM_FEATURE, :PURPOSE
+
     # Returns [Class] the class that decrypts: the reader of the format of the installed gem, see .installed_format, or
     # this format's own when the gem is not installed.
     def self.reader_class
@@ -60,9 +66,9 @@ module IOStreams
     #
     # Raises LoadError, naming the gem, when it is not installed.
     def self.load_gem
-      return if defined?(::SymmetricEncryption::Reader)
+      return if gem_defined?
 
-      Utils.load_soft_dependency("symmetric-encryption", ".enc streaming", "symmetric_encryption/core")
+      Utils.load_soft_dependency("symmetric-encryption", PURPOSE, GEM_FEATURE)
     end
 
     # Returns [Module|nil] the format of `.enc` files of the installed `symmetric-encryption` gem, loading the gem when it
@@ -83,14 +89,25 @@ module IOStreams
     private_class_method :installed_format
 
     # Returns [true|false] whether the `symmetric-encryption` gem is loaded, loading it when it is installed, see
-    # .load_gem. When it cannot be loaded, the reader and writer of this format raise its LoadError when they read or
-    # write, while the options of `.enc` can still be set and displayed.
+    # .load_gem. When it is not installed, the reader and writer of this format raise its LoadError when they read or
+    # write, while the options of `.enc` can still be set and displayed. Since nothing is kept, each call then looks for
+    # the gem again, which costs a search of the load path, in a process that cannot read or write `.enc` anyway.
+    #
+    # Raises LoadError when the gem is installed but cannot be loaded, such as when a gem that it requires is missing,
+    # see `Utils.soft_dependency_installed?`, rather than take it for a gem that is not installed, whose options are
+    # those of symmetric-encryption 4.
     def self.gem_loaded?
-      load_gem
-      true
-    rescue LoadError
-      false
+      return true if gem_defined?
+
+      Utils.soft_dependency_installed?("symmetric-encryption", PURPOSE, GEM_FEATURE)
     end
     private_class_method :gem_loaded?
+
+    # Returns [true|false] whether the `symmetric-encryption` gem is loaded, by whether its reader is defined, see
+    # .load_gem. Both .load_gem and .gem_loaded? ask it, so that they tell a loaded gem the same way.
+    def self.gem_defined?
+      !defined?(::SymmetricEncryption::Reader).nil?
+    end
+    private_class_method :gem_defined?
   end
 end

@@ -4,6 +4,16 @@ require_relative "test_helper"
 
 class SymmetricEncryptionWriterTest < Minitest::Test
   describe IOStreams::SymmetricEncryption::Writer do
+    # What symmetric-encryption raises for the version of a cipher that is not configured: version 5 raises its
+    # UnknownVersionError, and deprecates CipherError, which version 4 raises, so that naming it would report a warning.
+    let :unknown_version_error do
+      if ::SymmetricEncryption.const_defined?(:UnknownVersionError, false)
+        ::SymmetricEncryption::UnknownVersionError
+      else
+        ::SymmetricEncryption::CipherError
+      end
+    end
+
     let :decrypted do
       File.read(File.join(File.dirname(__FILE__), "files", "text.txt"))
     end
@@ -71,7 +81,7 @@ class SymmetricEncryptionWriterTest < Minitest::Test
       end
 
       it "raises what the writer of the gem raises" do
-        assert_raises(::SymmetricEncryption::CipherError) { IOStreams::SymmetricEncryption::Writer.check(version: 99) }
+        assert_raises(unknown_version_error) { IOStreams::SymmetricEncryption::Writer.check(version: 99) }
         assert_raises(ArgumentError) { IOStreams::SymmetricEncryption::Writer.check(random_iv: false) }
       end
 
@@ -80,7 +90,7 @@ class SymmetricEncryptionWriterTest < Minitest::Test
           file_name = File.join(dir, "data.csv.enc")
           File.write(file_name, "precious")
 
-          assert_raises(::SymmetricEncryption::CipherError) { IOStreams.path(file_name).option(:enc, version: 99).write(decrypted) }
+          assert_raises(unknown_version_error) { IOStreams.path(file_name).option(:enc, version: 99).write(decrypted) }
           assert_equal "precious", File.read(file_name)
         end
       end

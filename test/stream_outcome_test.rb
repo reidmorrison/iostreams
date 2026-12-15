@@ -142,7 +142,10 @@ class StreamOutcomeTest < Minitest::Test
 
     it "raises LoadError before a local path opens its output, so that an existing file is kept" do
       script = <<~'RUBY'
-        HIDDEN = %w[bzip2/ffi symmetric-encryption symmetric_encryption/core zip_kit zstd-ruby].freeze
+        # symmetric-encryption is taken out of the load path, so that Ruby raises the LoadError of a gem that is not
+        # installed, which `IOStreams::SymmetricEncryption` tells from one that is installed but cannot be loaded.
+        $LOAD_PATH.reject! { |dir| dir.include?("/symmetric-encryption-") }
+        HIDDEN = %w[bzip2/ffi zip_kit zstd-ruby].freeze
 
         module Kernel
           alias_method :require_installed, :require
