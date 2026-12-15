@@ -145,24 +145,10 @@ module IOStreams
       text.bytesize >= newline.bytesize && text.byteslice(-newline.bytesize, newline.bytesize).b == newline
     end
 
-    # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, or the stream that the writer of a
-    # format registered with `IOStreams.register_extension` yields, see `IOStreams::Builder#writer`, with the methods of
-    # Writable that it lacks. Every other method is the writer's own, such as `#flush`.
+    # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, with the methods of Writable that it
+    # lacks. Every other method is the writer's own, such as `#flush`.
     class Adapter < SimpleDelegator
       include Writable
-
-      # Returns the supplied stream in an Adapter, or the stream itself when it already responds to each method of an
-      # IO that writes, those of Writable, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
-      # does not respond to `#write`, which an Adapter writes with.
-      #
-      # Only public methods count, since every object has the private `#print`, `#puts` and `#printf` of `Kernel`, which
-      # write to `$stdout`, rather than the stream.
-      def self.for(stream)
-        return stream unless stream.respond_to?(:write)
-        return stream if Writable.public_instance_methods(false).all? { |name| stream.respond_to?(name) }
-
-        new(stream)
-      end
 
       private
 
@@ -173,6 +159,73 @@ module IOStreams
 
         __getobj__.write(data)
         data.bytesize
+      end
+    end
+
+    # The stream that the writer of a format registered with `IOStreams.register_extension` yields, which responds to
+    # `#write`, with the methods of an IO that write that it lacks, so that the code that writes a path works whichever
+    # format its file name names, see `IOStreams::Builder#io_like`. Each method that it has is its own, such as its
+    # `#puts` or `#flush`, as before IOStreams supplied the others, apart from `#write` of anything but one String, which
+    # writes the text of each object, as `IO#write` does.
+    class Supplement < Adapter
+      # Returns the supplied stream in a Supplement, or the stream itself when it already responds to each method of an
+      # IO that writes, those of Writable, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
+      # does not respond to `#write`, which a Supplement writes with.
+      #
+      # Only public methods count, since every object has the private `#print`, `#puts` and `#printf` of `Kernel`, which
+      # write to `$stdout`, rather than the stream.
+      def self.for(stream)
+        return stream unless stream.respond_to?(:write)
+        return stream if Writable.public_instance_methods(false).all? { |name| stream.respond_to?(name) }
+
+        new(stream)
+      end
+
+      # The stream's own `#write` for one String, otherwise the text of each object, see `IOStreams::Writable#write`,
+      # also for the methods that a Supplement supplies, such as `#print` with several objects. Returns [Integer] the
+      # number of bytes written, as `IO#write` does, which `IO.copy_stream` needs, whatever the stream's `#write`
+      # returns.
+      def write(*objects)
+        return super unless objects.size == 1 && objects.first.instance_of?(::String)
+
+        data = objects.first
+        __getobj__.write(data)
+        data.bytesize
+      end
+
+      def <<(object)
+        own?(:<<) ? own_result(__getobj__ << object) : super
+      end
+
+      def print(...)
+        own?(:print) ? own_result(__getobj__.print(...)) : super
+      end
+
+      def puts(...)
+        own?(:puts) ? own_result(__getobj__.puts(...)) : super
+      end
+
+      def printf(...)
+        own?(:printf) ? own_result(__getobj__.printf(...)) : super
+      end
+
+      private
+
+      # Passes every other method on to the stream, as SimpleDelegator does, such as `#flush`, see #own_result.
+      def method_missing(...) # rubocop:disable Style/MissingRespondToMissing -- SimpleDelegator answers for the stream
+        own_result(super)
+      end
+
+      # Returns [true|false] whether the stream has the method itself, so that it is called rather than supplied.
+      def own?(name)
+        __getobj__.respond_to?(name)
+      end
+
+      # Returns what a method of the stream returned, or self in its place when that is the stream, such as from its
+      # `#<<`, which returns it as `IO#<<` returns the IO, so that the application goes on writing with the methods
+      # that a Supplement supplies, such as `io << "a" << "b"` or `(io << "a").puts("b")`.
+      def own_result(result)
+        result.equal?(__getobj__) ? self : result
       end
     end
   end

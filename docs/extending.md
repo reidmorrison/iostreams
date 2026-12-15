@@ -115,15 +115,19 @@ module MyXz
 end
 ~~~
 
-The stream that a reader yields need only respond to `#read(length = nil, outbuf = nil)`, which returns up to `length`
-bytes, or the rest of the data without a length, and nil at the end of the data, like `IO#read`, and the stream that a
-writer yields need only respond to `#write`. IOStreams supplies the other methods of an IO, those that read, such as
-`#gets`, `#each_line`, `#readpartial` and `#eof?`, or that write, such as `#puts`, `#print`, `#printf` and `#<<`, to
-the block of the application, and to a format above yours, such as gzip for a file named `data.csv.gz.xz`, so that
-code that reads or writes a `.gz` file keeps working when the file name names your format instead. When the stream
-that your class yields lacks one of them, IOStreams passes on a stream of its own in its place, which reads yours 64
-KiB at a time, or writes to it, and passes every other method on to it, such as `#close`. A stream that already has
-them all, such as an IO, a `StringIO` or an `IOStreams::BlockReader`, is passed on as it is.
+The stream that a reader yields need only respond to `#read(length = nil, outbuf = nil)`, which returns `length` bytes,
+or fewer only at the end of the data, or the rest of the data without a length, and nil at the end of the data, like
+`IO#read`, and the stream that a writer yields need only respond to `#write`. IOStreams supplies the other methods of an
+IO, those that read, such as `#gets`, `#each_line`, `#readpartial` and `#eof?`, or that write, such as `#puts`,
+`#print`, `#printf` and `#<<`, to the block of the application, and to a format above yours, such as gzip for a file
+named `data.csv.gz.xz`, so that code that reads or writes a `.gz` file keeps working when the file name names your
+format instead. When the stream that your class yields lacks one of them, IOStreams passes on a stream of its own in its
+place, which supplies the methods that yours lacks, built on its `#read` or `#write`, and passes every other method on
+to it, such as its own `#gets` or `#close`. The methods that it supplies, such as `#gets` and `#eof?`, read your stream
+64 KiB at a time, as bytes, so your stream's own `#pos`, `#rewind` and `#seek`, its own methods that read that IOStreams
+does not supply, such as `#getc` or `#readbyte`, and an Enumerator of its own `#each_line`, do not know of what they
+read ahead. A stream that already has them all, such as an IO, a `StringIO` or an `IOStreams::BlockReader`, is passed on
+as it is, so give a stream that the application moves, asks where it is, or reads with such methods, every one of them.
 
 Each class follows these rules:
 

@@ -99,6 +99,11 @@ module IOStreams
 
     alias each each_line
 
+    # The #gets of ChunkReader itself, which #each_line and #readlines read with, also in a class that replaces #gets,
+    # such as ChunkReader::Supplement with the #gets of its stream, whose arguments can differ from those of an IO.
+    alias next_line gets
+    private :next_line
+
     # Returns [Array<String>] the rest of the lines, see #gets, like `IO#readlines`.
     def readlines(separator = $/, limit = nil, chomp: false)
       lines = []
@@ -120,7 +125,7 @@ module IOStreams
     def read_lines(method, separator, limit, chomp)
       raise(ArgumentError, "invalid limit: 0 for #{method}") if (separator.is_a?(Integer) ? separator : limit)&.zero?
 
-      while (line = gets(separator, limit, chomp: chomp))
+      while (line = next_line(separator, limit, chomp: chomp))
         yield(line)
       end
     end
@@ -319,23 +324,40 @@ module IOStreams
       false
     end
 
+    # Returns [true|false] whether the current chunk holds bytes that have not been read, without reading the next one,
+    # see #available?.
+    def unread_chunk?
+      !@chunk.nil? && @chunk_offset < @chunk.bytesize
+    end
+
     # The stream that the reader of a format registered with `IOStreams.register_extension` yields, which responds to
-    # `#read(length = nil, outbuf = nil)`, with the methods of an IO that read, those of ChunkReader, which read it a
-    # block at a time, as `IOStreams::BlockReader` reads the reader of a gem. So that the code that reads a path works
-    # whichever format its file name names, see `IOStreams::Builder#reader`. Every other method is the stream's own, such
-    # as `#close`.
+    # `#read(length = nil, outbuf = nil)`, with the methods of an IO that read that it lacks, those of ChunkReader, so
+    # that the code that reads a path works whichever format its file name names, see `IOStreams::Builder#io_like`.
+    #
+    # Each method that the stream has is its own, such as its `#read`, `#gets` or `#close`, as before IOStreams supplied
+    # the others, which read the stream 64 KiB at a time, as bytes, as `IOStreams::BlockReader` reads the reader of a gem.
+    # Once one of them has read a block, the methods of ChunkReader read the rest of it, rather than the stream's own,
+    # which would skip it, until all of it has been read. The stream's own `#pos`, `#rewind` and `#seek`, the methods
+    # that read that it has and a Supplement does not supply, such as `#getc` or `#readbyte`, and an Enumerator of its
+    # own `#each_line`, do not know of that block, so a stream that the application moves, asks where it is, or reads
+    # with such methods should have every method of an IO that reads, see .for, which then returns it as it is.
     #
     # Its reads are not tagged with the kind of failure that an exception means, since the format alone knows it. A
     # format that tags them yields its own `IOStreams::BlockReader`, which already has these methods, see .for.
-    class Adapter < SimpleDelegator
+    class Supplement < SimpleDelegator
       include ChunkReader
 
       # The number of bytes read from the stream at a time.
       BLOCK_SIZE = 65_536
 
-      # Returns the supplied stream in an Adapter, or the stream itself when it already responds to each method of an
+      # The number of empty Strings in a row from the stream's `#read` of a block, see #next_chunk, after which it is
+      # taken to be at the end of the data, returning them there rather than nil as `IO#read` does, rather than to be
+      # still reading, such as a decryptor whose frames are larger than a block.
+      EMPTY_READS = 1_024
+
+      # Returns the supplied stream in a Supplement, or the stream itself when it already responds to each method of an
       # IO that reads, those of ChunkReader, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
-      # does not respond to `#read`, which an Adapter reads.
+      # does not respond to `#read`, which a Supplement reads.
       #
       # Only public methods count, since every object has the private `#gets`, `#readline` and `#readlines` of `Kernel`,
       # which read `ARGF`, rather than the stream.
@@ -346,10 +368,40 @@ module IOStreams
         new(stream)
       end
 
-      def initialize(stream)
-        super
-        # A stream whose `#read` takes only a length, such as `read(length = nil)`, is read without a buffer.
-        @block = (::String.new(capacity: BLOCK_SIZE, encoding: ::Encoding::BINARY) if takes_buffer?(stream.method(:read)))
+      def read(...)
+        own?(:read) ? own_result(__getobj__.read(...)) : super
+      end
+
+      def readpartial(...)
+        own?(:readpartial) ? own_result(__getobj__.readpartial(...)) : super
+      end
+
+      def eof?
+        own?(:eof?) ? own_result(__getobj__.eof?) : super
+      end
+
+      def eof
+        own?(:eof) ? own_result(__getobj__.eof) : eof?
+      end
+
+      def gets(...)
+        own?(:gets) ? own_result(__getobj__.gets(...)) : super
+      end
+
+      def readline(...)
+        own?(:readline) ? own_result(__getobj__.readline(...)) : super
+      end
+
+      def each_line(...)
+        own?(:each_line) ? own_result(__getobj__.each_line(...)) : super
+      end
+
+      def each(...)
+        own?(:each) ? own_result(__getobj__.each(...)) : each_line(...)
+      end
+
+      def readlines(...)
+        own?(:readlines) ? own_result(__getobj__.readlines(...)) : super
       end
 
       # Returns [true|false] whether the stream has been closed, after which every read raises IOError.
@@ -360,18 +412,38 @@ module IOStreams
 
       private
 
-      # Returns [String] the next block of the stream, or nil at its end, see `IOStreams::ChunkReader`.
-      #
-      # The same buffer is read into each time, since the block before it has always been read by then.
-      def next_chunk
-        @block ? __getobj__.read(BLOCK_SIZE, @block) : __getobj__.read(BLOCK_SIZE)
+      # Passes every other method on to the stream, as SimpleDelegator does, such as `#close`, see #own_result.
+      def method_missing(...) # rubocop:disable Style/MissingRespondToMissing -- SimpleDelegator answers for the stream
+        own_result(super)
       end
 
-      # Returns [true|false] whether the method takes a buffer after the length, as `IO#read(length, outbuf)` does: when
-      # it takes two arguments or more, or any number, such as the `#read` of a delegator.
-      def takes_buffer?(method)
-        parameters = method.parameters
-        parameters.any? { |kind, _name| kind == :rest } || parameters.count { |kind, _name| %i[req opt].include?(kind) } >= 2
+      # Returns [true|false] whether the stream has the method itself, so that it is called rather than supplied, unless
+      # a block that a supplied method read is still being read.
+      def own?(name)
+        !unread_chunk? && __getobj__.respond_to?(name)
+      end
+
+      # Returns what a method of the stream returned, or self in its place when that is the stream, such as from its
+      # `#each_line` with a block, which returns it as `IO#each_line` returns the IO, so that the application goes on
+      # reading with the methods that a Supplement supplies.
+      def own_result(result)
+        result.equal?(__getobj__) ? self : result
+      end
+
+      # Returns [String] the next block of the stream, or nil at its end, see `IOStreams::ChunkReader`. Read without a
+      # buffer, which the `#read` of a stream need not take.
+      #
+      # Reads again when the stream returns an empty String, which `IO#read` of a length never returns, and takes
+      # EMPTY_READS of them in a row as the end of the data, so that the methods that a Supplement supplies, such as the
+      # `#readpartial` that `IO.copy_stream` reads with on MRI, neither read forever a stream that returns them at the
+      # end, nor end the data at the first one. It ends the data rather than raise, since IOStreams v3.0 copies a stream
+      # that returns them at the end.
+      def next_chunk
+        EMPTY_READS.times do
+          chunk = __getobj__.read(BLOCK_SIZE)
+          return chunk if chunk.nil? || !chunk.empty?
+        end
+        nil
       end
     end
   end
