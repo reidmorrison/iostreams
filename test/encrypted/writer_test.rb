@@ -218,22 +218,47 @@ class EncryptedWriterTest < Minitest::Test
         assert_equal "#{'a' * 20}#{'b' * 20}", path.read
       end
 
+      # Asserts that every method of the stream that writes or flushes raises IOError, as `IO#write` and `IO#flush` do
+      # once the IO is closed, and that none of them writes to the output.
+      def assert_finished(stream, output)
+        message = output.string.dup
+        calls   = [
+          -> { stream << ("a" * 40) }, -> { stream.write("") }, -> { stream.write }, -> { stream.print },
+          -> { stream.puts }, -> { stream.printf("a") }, -> { stream.flush }
+        ]
+        calls.each do |call|
+          error = assert_raises(IOError) { call.call }
+
+          assert_equal "The stream of the .encrypted writer is finished, since its block has ended: write to it only " \
+                       "within the block", error.message
+        end
+        assert_equal message, output.string
+      end
+
       it "raises once the block returns, rather than losing what is written, or writing it after the final frame" do
         output = StringIO.new(+"".b)
         stream = IOStreams.stream(output).stream(:encrypted, frame_length: 16).writer do |io|
           io << "id,name\n"
           io
         end
-        message = output.string.dup
 
-        [-> { stream << ("a" * 40) }, -> { stream.write("") }, -> { stream.flush }].each do |call|
-          error = assert_raises(IOError) { call.call }
-
-          assert_equal "The stream of the .encrypted writer is finished, since its block returned and its final frame " \
-                       "is written: write to it only within the block", error.message
-        end
-        assert_equal message, output.string
+        assert_finished(stream, output)
         assert_equal "id,name\n", read(output.string)
+      end
+
+      it "raises once the block raises, rather than writing frames to an output that is not complete" do
+        output = StringIO.new(+"".b)
+        stream = nil
+        assert_raises(RuntimeError) do
+          IOStreams.stream(output).stream(:encrypted, frame_length: 16).writer do |io|
+            stream = io
+            io << "id,name\n"
+            raise("The source failed")
+          end
+        end
+
+        assert_finished(stream, output)
+        assert_kind_of IOStreams::Errors::Corrupt, EncryptedMessages.read(output.string).last
       end
     end
 

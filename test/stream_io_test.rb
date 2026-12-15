@@ -12,7 +12,9 @@ class StreamIOTest < Minitest::Test
     gpg: [{recipient: "receiver@example.org"}, {passphrase: "receiver_passphrase"}]
   }.freeze
 
-  # The streams whose writer yields a stream without `#flush`, since the writer of its gem has none.
+  # The streams whose writer yields a stream without `#flush`: zip, whose stream passes `#flush` on to the writer of its
+  # gem, which has none, and zst and xlsx, whose writers in IOStreams define none. The test of `#flush` requires it of
+  # every other stream, and allows it for these, since a release of the gem of zip could add one.
   WITHOUT_FLUSH = %i[xlsm xlsx zip zst].freeze
 
   # A format that an application registers, whose reader yields a stream that responds only to
@@ -365,7 +367,7 @@ class StreamIOTest < Minitest::Test
           path.writer do |io|
             io.puts("id,name")
             # Not every stream has `#flush`, such as that of zip, whose gem's writer has none.
-            assert_equal !WITHOUT_FLUSH.include?(name), io.respond_to?(:flush)
+            assert_respond_to io, :flush unless WITHOUT_FLUSH.include?(name)
             flushed = io.respond_to?(:flush) ? io.flush : io
 
             assert_same io, flushed
