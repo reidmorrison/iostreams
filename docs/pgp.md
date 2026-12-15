@@ -72,6 +72,7 @@ A few features need a later version than 2.1:
 |---------|-------------|
 | `import_and_trust_key` when writing, with an `import_and_trust_level` below 5 | 2.1.14 |
 | `IOStreams::Pgp.key_info` of a private key, and `IOStreams::Pgp.import_and_trust` of one | 2.2.8 |
+| Files for a post-quantum key, see [Post-quantum readiness](security#post-quantum-readiness) | 2.5 |
 
 ## Tutorial
 

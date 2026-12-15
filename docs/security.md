@@ -281,30 +281,36 @@ into the query as a condition, or read the relation in batches, which run on the
 ## Post-quantum readiness
 
 A large quantum computer could one day break the public-key cryptography that protects most data today, such as RSA
-and elliptic-curve keys, though not AES-256. Data recorded now could be decrypted then, so data that must stay secret
-for years needs protection that holds up against such a computer.
+and elliptic-curve keys, though not symmetric ciphers such as AES-256. Data recorded now could be decrypted then, so
+data that must stay secret for years needs protection that holds up against such a computer.
 
 * **PGP keys.** The data of a PGP file is encrypted with a symmetric cipher, such as AES-256, whose key the recipient's
   public key protects. A quantum computer could break an RSA or elliptic-curve key, revealing every file encrypted for
   it. GnuPG 2.5 generates post-quantum keys, whose encryption combines ML-KEM (Kyber) with an elliptic curve, with
   `gpg --quick-gen-key "Receiver <receiver@example.org>" pqc`. IOStreams reads and writes PGP files for such a key with
-  no change. Their signatures still use an elliptic curve, so only their encryption holds up against a quantum
-  computer. GnuPG writes them in the LibrePGP format, which not every PGP program reads, so check that a partner's
-  software reads them before sending such files.
-* **Files in transit.** A file sent unencrypted over TLS, to S3, Google Cloud Storage or an `https://` url, or over SSH,
-  to an `sftp://` url, can be recorded now and decrypted later, unless the connection agreed on its keys with a
-  post-quantum key exchange. A recorded session also holds the password that logged in with it.
-  * **TLS on MRI** uses one by default, the hybrid X25519MLKEM768, when Ruby's OpenSSL is version 3.5 or later, and AWS
-    and Google Cloud accept it. Check the version with `ruby -ropenssl -e 'puts OpenSSL::OPENSSL_LIBRARY_VERSION'`. A
-    Ruby built with an older OpenSSL, such as 3.0, uses a classical key exchange.
-  * **TLS on JRuby** uses the TLS of Java, which offers no post-quantum key exchange on Java 21 or 25. Java added one
-    in JDK 27.
-  * **SFTP:** reading and writing a file run the `sftp` program of OpenSSH, which uses a post-quantum key exchange by
-    default since OpenSSH 9.0, when the server supports one too. The other operations, such as `#each_child` and
-    `#delete`, use the `net-ssh` gem, which offers one, `mlkem768x25519-sha256`, from version 8.3.0, with OpenSSL 3.5
-    or later and version 4.1 or later of the `openssl` gem, or with the `net-ssh-ext` gem.
-* **Encrypt the file itself** where the connection cannot be relied on: a PGP file for a post-quantum key stays
-  protected however it travels, and wherever it is stored.
+  no change, wherever GnuPG 2.5 or later is installed. Their signatures still use an elliptic curve, so only their
+  encryption holds up against a quantum computer.
+  * A file stays protected only when every key it is encrypted for is a post-quantum key, including the
+    `IOStreams::Pgp::Writer.audit_recipient` and any copy for the sender, since any one of them can decrypt it.
+  * GnuPG writes such keys in the LibrePGP format, which not every PGP program supports, so before giving a partner a
+    post-quantum key, check that their software can encrypt files for it.
+* **Files in transit.** A file that is not itself encrypted, read or written over TLS (S3, Google Cloud Storage,
+  `https://`) or SSH (`sftp://`), can be recorded now and decrypted later, unless the connection agreed on its keys
+  with a post-quantum key exchange. A password sent to log in, such as for an `sftp://` or `https://` url, is in the
+  recording too.
+  * **TLS on MRI** uses one by default, the hybrid X25519MLKEM768, when Ruby's OpenSSL is version 3.5 or later and the
+    server supports it too, as S3 and Cloud Storage do. Check the version with
+    `ruby -ropenssl -e 'puts OpenSSL::OPENSSL_LIBRARY_VERSION'`. A Ruby built with an older OpenSSL, such as 3.0, uses
+    a classical key exchange, and so does a connection to a server without one, such as an older `https://` server or
+    an S3-compatible store.
+  * **TLS on JRuby** uses the TLS of Java, which offers no post-quantum key exchange on Java 21 or 25.
+  * **Over SFTP**, reading and writing a file run the `sftp` program of OpenSSH, which uses a post-quantum key exchange
+    by default since OpenSSH 9.0, when the server supports one too. The other operations, such as `#each_child` and
+    `#delete`, use the `net-sftp` gem, whose `net-ssh` offers one, `mlkem768x25519-sha256`, from version 8.3.0, with
+    OpenSSL 3.5 or later and version 4.1 or later of the `openssl` gem, or with the `net-ssh-ext` gem. On JRuby they
+    use a classical key exchange.
+* **Encrypt the file itself** where the connection cannot be relied on: a PGP file whose every recipient has a
+  post-quantum key stays protected however it travels, and wherever it is stored.
 
 ## Temp files
 
