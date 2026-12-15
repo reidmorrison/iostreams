@@ -158,8 +158,10 @@ Symmetric Encryption cipher of version 3: register a keyring of that key, see IO
 
 * **Install and configure the gem first.** `IOStreams.keyring(:symmetric_encryption)` loads the gem, raising
   `LoadError` when it is not installed, and raises `SymmetricEncryption::ConfigError` when it has no cipher
-  configured yet, such as before `SymmetricEncryption.load!`. Rails loads `config/symmetric-encryption.yml` before
-  the initializers run, so register the keyring in an initializer.
+  configured yet, such as before `SymmetricEncryption.load!`, before any file opens. Rails loads
+  `config/symmetric-encryption.yml` before the initializers run, so register the keyring in an initializer. Should the
+  gem's ciphers be removed once the keyring is built, writing a file with it raises `MissingKey`, which keeps the
+  class of the gem's exception, as does reading a file that no other keyring unwraps.
 * **Only Ruby reads its files,** with the same Symmetric Encryption configuration, since no AWS Encryption SDK has
   such a keyring. For files that other languages read too, wrap each one with a second keyring as well, such as a raw
   AES keyring, which any one of them then reads, see [Several keyrings on one file](#several-keyrings-on-one-file):
@@ -180,6 +182,19 @@ Symmetric Encryption cipher of version 3: register a keyring of that key, see IO
   decrypts to another data key, which the file's key commitment rejects as `Corrupt`. Unlike a raw AES keyring, it
   does not authenticate the encryption context with the wrapped data key, though the file's header still
   authenticates it.
+* **Your application's other values are not data keys.** The same keys encrypt your application's own values, such
+  as encrypted attributes, whose ciphertext someone may be able to read, and a ciphertext of a value that they know,
+  in a file that they wrote, would let them choose its data key, and so its contents, without holding a key. So the
+  keyring encrypts a fixed marker after each data key, which no text holds, and unwraps only a data key followed by
+  it. The gem's header can also name a key, a cipher or compression, which the gem obeys, so the keyring unwraps only
+  a header of the form that it writes itself. That leaves, under the gem's default cipher, a ciphertext of binary
+  data that ends in the marker, or, under a cipher in a stream mode such as `aes-256-cfb`, ciphertexts of a few values
+  that someone knows. Where someone who can obtain such ciphertexts can also write to the store, read the files with a
+  raw AES keyring alone, such as with `keyring: :raw_aes`.
+* **The gem must decrypt what it encrypts.** symmetric-encryption 4.6 encrypts with `aes-256-gcm`, but does not keep
+  its tag, so it cannot decrypt the result. The keyring decrypts each data key that it wraps before the file is
+  written, and raises `ArgumentError` when the gem does not return it, so that it never writes a file that cannot be
+  read.
 
 ### Several keyrings on one file
 
@@ -439,6 +454,10 @@ file, or hand on plaintext that it had not checked yet. So the format adds:
 | Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since files are not signed: anyone who can read a file can also write one |
 | One plaintext per file, by key commitment | Plaintext in memory, in the temp files of zip, xlsx and Parquet, or wherever your application puts it |
 | | A file swapped for another one under the same key, unless the encryption context binds it, such as a tenant or date pair that the reader requires, see [Encryption context](#encryption-context) |
+
+A Symmetric Encryption keyring wraps data keys with the gem's cipher, which is not authenticated by default, so its
+files may also be written by someone who holds none of its keys, but can obtain the gem's ciphertexts of data of their
+choosing, see [Symmetric Encryption keyrings](#symmetric-encryption-keyrings).
 
 AES-256 holds up against a quantum computer, which roughly halves the strength of a symmetric key, leaving about 128
 bits. A raw AES keyring never sends a key anywhere, so how a file travels to its store does not matter once it is

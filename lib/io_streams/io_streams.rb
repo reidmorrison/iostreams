@@ -664,8 +664,9 @@ module IOStreams
   #       key:       [String] the key, the Base64 text of 32 random bytes, such as `IOStreams.generate_key` returns.
   #   :symmetric_encryption: wraps each data key with the primary cipher that the `symmetric-encryption` gem is
   #     configured with, as for `.enc` files, so that only Ruby with the same configuration reads the files it writes.
-  #     It takes no arguments. Raises LoadError when the gem is not installed, and `SymmetricEncryption::ConfigError`
-  #     when the gem has no cipher configured.
+  #     It takes no arguments. Raises LoadError when the gem is not installed, `SymmetricEncryption::ConfigError` when
+  #     the gem has no cipher configured, and ArgumentError when the gem does not decrypt what its primary cipher
+  #     encrypts.
   #
   # Raises ArgumentError for a type that is not built in, naming those that are, or arguments that its keyring does not
   # take. The message never shows a key.
