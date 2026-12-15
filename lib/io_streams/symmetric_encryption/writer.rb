@@ -72,11 +72,11 @@ module IOStreams
         SymmetricEncryption.load_gem
 
         writer = ::SymmetricEncryption::Writer.new(
-          Output.new(output_stream),
+          Output.for(output_stream),
           compress: compress, version: version, cipher_name: cipher_name, header: header, random_key: random_key,
           random_iv: random_iv
         )
-        # Its `#flush` returns what the `#flush` of the output stream returns, such as the File of a path, which the
+        # Its `#flush` returns what the `#flush` of its output stream returns, such as the File of a path, which the
         # application would then write to without encrypting, see `IOStreams::Writable::FlushReturnsWriter`.
         writer.extend(Writable::FlushReturnsWriter)
         Utils.finish_or_abort(finish: -> { writer.close(false) }) do
@@ -84,15 +84,26 @@ module IOStreams
         end
       end
 
-      # The output stream that the writer gives `SymmetricEncryption::Writer`, whose `#flush` calls the `#flush` of the
-      # stream that it writes to, without asking whether it has one, which the stream of a zip entry does not, so that
-      # `io.flush` raised `NoMethodError` for a `.enc` file within a `.zip` file. Flushes the output stream only when it
-      # has `#flush`, as an IO is flushed. Every other request is passed on to the output stream.
+      # The output stream that the writer gives `SymmetricEncryption::Writer` in place of one without `#flush`, such as
+      # the stream of a zip entry, since the `#flush` of the gem calls the `#flush` of the stream that it writes to
+      # without asking whether it has one, so that `io.flush` raised `NoMethodError` for a `.enc` file within a `.zip`
+      # file. Its `#flush` flushes nothing, as there is nothing below it to flush. Every other request is passed on to the
+      # output stream.
       class Output < SimpleDelegator
+        # Returns the output stream itself when it has `#flush`, such as a File, so that the gem writes to it directly,
+        # otherwise an Output around it.
+        def self.for(output_stream)
+          output_stream.respond_to?(:flush) ? output_stream : new(output_stream)
+        end
+
+        # Writes the data to the output stream, which the gem does with each block that it encrypts, without passing it
+        # through `Delegator#method_missing`. Returns what the output stream's `#write` returns.
+        def write(data)
+          __getobj__.write(data)
+        end
+
         # Returns self, as `IO#flush` returns the IO.
         def flush
-          output_stream = __getobj__
-          output_stream.flush if output_stream.respond_to?(:flush)
           self
         end
       end

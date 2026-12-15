@@ -73,15 +73,21 @@ class GzipWriterTest < Minitest::Test
       # test/stream_io_test.rb checks that the stream flushes before anything is written, and twice in a row, for every
       # stream.
       describe "#flush" do
-        # An output stream that counts its flushes, and raises the supplied exception from #flush, if any.
+        # An output stream that counts its flushes, and raises the supplied exceptions from #write and #flush, if any.
         let :output do
           Class.new(StringIO) do
             attr_reader :flushes
-            attr_accessor :failure
+            attr_accessor :write_failure, :flush_failure
+
+            def write(*)
+              raise(write_failure) if write_failure
+
+              super
+            end
 
             def flush
               @flushes = (@flushes || 0) + 1
-              raise(failure) if failure
+              raise(flush_failure) if flush_failure
 
               self
             end
@@ -132,15 +138,38 @@ class GzipWriterTest < Minitest::Test
 
         # It is not taken for one that the gzip stream raises when it has nothing new to flush.
         it "raises Zlib::BufError that the output stream raises from its #flush" do
-          output.failure = Zlib::BufError.new("the output stream")
-          error          = assert_raises(Zlib::BufError) do
-            IOStreams.stream(output).stream(:gz).writer do |io|
-              io.write("a")
-              io.flush
-            end
-          end
+          IOStreams.stream(output).stream(:gz).writer do |io|
+            io.write("a")
+            output.flush_failure = Zlib::BufError.new("the output stream")
+            error                = assert_raises(Zlib::BufError) { io.flush }
 
-          assert_equal "the output stream", error.message
+            assert_equal "the output stream", error.message
+            assert_equal 1, output.flushes
+            output.flush_failure = nil
+          end
+        end
+
+        # Rather than lose what the gem had to write, the gzip header.
+        it "raises Zlib::BufError that the output stream raises from its #write, before anything is written" do
+          IOStreams.stream(output).stream(:gz).writer do |io|
+            output.write_failure = Zlib::BufError.new("the output stream")
+            error                = assert_raises(Zlib::BufError) { io.flush }
+
+            assert_equal "the output stream", error.message
+            output.write_failure = nil
+          end
+        end
+
+        # Rather than lose what the gem had to write, what it flushes.
+        it "raises Zlib::BufError that the output stream raises from its #write, after a write" do
+          IOStreams.stream(output).stream(:gz).writer do |io|
+            io.write("a")
+            output.write_failure = Zlib::BufError.new("the output stream")
+            error                = assert_raises(Zlib::BufError) { io.flush }
+
+            assert_equal "the output stream", error.message
+            output.write_failure = nil
+          end
         end
       end
     end

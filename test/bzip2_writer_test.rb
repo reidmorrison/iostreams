@@ -67,6 +67,45 @@ class Bzip2WriterTest < Minitest::Test
       end
     end
 
+    describe "#flush of the stream supplied to a writer block" do
+      # Which `Bzip2::FFI::Writer#flush` does not, leaving what it flushes in the buffer of the File.
+      it "flushes the output stream" do
+        output = Class.new(StringIO) do
+          attr_reader :flushed
+
+          # What was written when it was flushed.
+          def flush
+            @flushed = string.dup
+            self
+          end
+        end.new(+"".b)
+
+        IOStreams.stream(output).stream(:bz2).writer do |io|
+          io.write("id,name\n")
+
+          assert_same io, io.flush
+          assert_equal output.string, output.flushed
+          refute_empty output.flushed
+        end
+      end
+
+      it "flushes what was written so far to the file of a path" do
+        Dir.mktmpdir do |dir|
+          file_name = File.join(dir, "people.csv.bz2")
+          IOStreams.path(file_name).writer do |io|
+            io.write("id,name\n")
+            io.flush
+
+            # The bzip2 data so far, which ends with a complete block.
+            assert_equal "BZh", File.binread(file_name, 3)
+            io.write("1,Jack\n")
+          end
+
+          assert_equal "id,name\n1,Jack\n", IOStreams.path(file_name).read
+        end
+      end
+    end
+
     describe ".check" do
       it "accepts the block sizes and work factors of libbz2" do
         assert_nil IOStreams::Bzip2::Writer.check

@@ -46,7 +46,8 @@ module IOStreams
       #     to a slower algorithm, from 0 to 250. 0 uses the libbz2 default.
       #     Default: 0
       #
-      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`.
+      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and its
+      # `#flush` flushes the output stream too, see Stream.
       #
       # The end of the bzip2 data is written when the block returns, including when it leaves early, such as with
       # `break`. It is not written when the block raises, or its thread is killed, so that the output does not look like
@@ -62,7 +63,32 @@ module IOStreams
           output.discard
           finish.call
         end
-        Utils.finish_or_abort(finish: finish, abort: abort) { yield(Writable::Adapter.new(io)) }
+        Utils.finish_or_abort(finish: finish, abort: abort) { yield(Stream.new(io, output)) }
+      end
+
+      # The stream that the writer yields: the `Bzip2::FFI::Writer`, with the methods of an IO that write, see
+      # `IOStreams::Writable::Adapter`, whose `#flush` flushes the output stream too, as `IO#flush` flushes the IO.
+      class Stream < Writable::Adapter
+        # Parameters
+        #   bzip2_writer: [Bzip2::FFI::Writer]
+        #     The writer that compresses.
+        #
+        #   output: [IOStreams::AbortableOutput]
+        #     The output stream that the bzip2 writer writes to, which flushes the stream below it only when that has
+        #     `#flush`.
+        def initialize(bzip2_writer, output)
+          super(bzip2_writer)
+          @output = output
+        end
+
+        # Like `Bzip2::FFI::Writer#flush`: writes what was written so far to the output stream, compressed, ending the
+        # block of bzip2 in progress. And flushes the output stream, which the gem does not, so that what was flushed
+        # could stay in the buffer of a File. Returns self, as `IO#flush` returns the IO, rather than the gem's writer.
+        def flush
+          __getobj__.flush
+          @output.flush
+          self
+        end
       end
     end
   end
