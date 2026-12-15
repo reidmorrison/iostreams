@@ -74,6 +74,77 @@ class SymmetricEncryptionWriterTest < Minitest::Test
       end
     end
 
+    # The data is compressed by the gzip stream, see test/gzip_writer_test.rb, which the block writes to.
+    describe "the stream supplied to a writer block" do
+      before do
+        skip("symmetric-encryption 5 writes .enc itself") if ::SymmetricEncryption.const_defined?(:IOStreams, false)
+      end
+
+      %i[close finish].each do |method|
+        it "ends the compressed data, and returns nil, with ##{method}, keeping the file of a path complete" do
+          Dir.mktmpdir do |dir|
+            file_name = File.join(dir, "people.csv.enc")
+            IOStreams.path(file_name).writer do |io|
+              io.write("id,name\n")
+
+              assert_nil io.public_send(method)
+              assert_predicate io, :closed?
+            end
+
+            assert_equal "id,name\n", IOStreams.path(file_name).read
+          end
+        end
+
+        it "leaves the output stream open, which the writer then ends, with ##{method}" do
+          output = StringIO.new(+"".b)
+          IOStreams.stream(output).stream(:enc).writer do |io|
+            io.write("a")
+            io.public_send(method)
+          end
+
+          refute_predicate output, :closed?
+          assert_equal "a", ::SymmetricEncryption::Reader.open(StringIO.new(output.string), &:read)
+        end
+      end
+
+      # Such as the stream of an S3 upload.
+      it "closes within an output stream without #close" do
+        output = Class.new do
+          attr_reader :string
+
+          def initialize
+            @string = +"".b
+          end
+
+          def write(data)
+            @string << data.b
+            data.bytesize
+          end
+        end.new
+        IOStreams.stream(output).stream(:enc).writer do |io|
+          io.write("a")
+          io.close
+        end
+
+        assert_equal "a", ::SymmetricEncryption::Reader.open(StringIO.new(output.string), &:read)
+      end
+
+      it "is not converted to an IO, since it is not one" do
+        Dir.mktmpdir do |dir|
+          file_name = File.join(dir, "people.csv.enc")
+          IOStreams.path(file_name).writer do |io|
+            io.write("id,name\n")
+
+            refute_respond_to io, :to_io
+            assert_raises(NoMethodError) { io.to_io }
+            io.write("1,Jack\n")
+          end
+
+          assert_equal "id,name\n1,Jack\n", IOStreams.path(file_name).read
+        end
+      end
+    end
+
     describe ".check" do
       it "accepts the options of the configured cipher" do
         assert_nil IOStreams::SymmetricEncryption::Writer.check

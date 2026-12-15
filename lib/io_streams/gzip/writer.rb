@@ -29,9 +29,10 @@ module IOStreams
       #     Default: Zlib::DEFAULT_COMPRESSION
       #
       # The stream supplied to the block is the `Zlib::GzipWriter`, with the methods of an IO that write, see
-      # `IOStreams::Writable`, since on JRuby its `#write` takes only one argument, and a `#flush` of its own, see Stream.
+      # `IOStreams::Writable`, since on JRuby its `#write` takes only one argument, and a `#flush`, `#close` and `#finish`
+      # of its own, see Stream.
       #
-      # The output stream is not closed, since it belongs to the caller.
+      # The output stream is not closed, since it belongs to the caller, also when the block closes the stream.
       #
       # The gzip trailer is written when the block returns, including when it leaves early, such as with `break`, so
       # that what was written is a complete gzip file. It is not written when the block raises, or its thread is killed,
@@ -41,19 +42,25 @@ module IOStreams
 
         output = Output.new(output_stream)
         io     = ::Zlib::GzipWriter.new(output, level)
-        # Unlike #close, #finish does not close the output stream.
-        finish = -> { io.finish unless io.closed? }
+        stream = Stream.new(io, output)
+        # Unlike #close, #finish does not close the output stream. Unless the block closed the stream, which wrote the
+        # gzip trailer, see `Stream#close`.
+        finish = -> { io.finish unless stream.closed? }
         abort  = lambda do
           output.discard
           finish.call
         end
-        Utils.finish_or_abort(finish: finish, abort: abort) { yield(Stream.new(io, output)) }
+        Utils.finish_or_abort(finish: finish, abort: abort) { yield(stream) }
       end
 
       # The stream that the writer yields: the `Zlib::GzipWriter`, with the methods of an IO that write, see
       # `IOStreams::Writable::Adapter`, whose `#flush` can be called at any time, as `IO#flush` can, so that code that
       # flushes on a timer, or after each batch, writes a gzip file that reads back, and the data flushed reaches the
       # output stream, as it does on every platform, see #flush.
+      #
+      # The output stream is never handed to the application, as the gem's writer hands it from `#close`, `#finish` and
+      # `#to_io`, since what the application wrote to it would follow the gzip data without being compressed, which
+      # corrupts the file, and `#close` leaves it open, since it belongs to the caller, see #close and #method_missing.
       class Stream < Writable::Adapter
         # Parameters
         #   gzip_writer: [Zlib::GzipWriter]
@@ -65,6 +72,35 @@ module IOStreams
         def initialize(gzip_writer, output)
           super(gzip_writer)
           @output = output
+          @closed = false
+        end
+
+        # Like `IO#close`: ends the gzip data, writing its trailer, and flushes the output stream, as `IO#close` flushes
+        # what it holds, after which nothing more can be written. Returns nil, as `IO#close` does, and does nothing once
+        # the stream is closed. The writer ends the gzip data itself once the block returns, so the block need not close
+        # the stream.
+        #
+        # Unlike `Zlib::GzipWriter#close`, leaves the output stream open, since it belongs to the caller, as the stream of
+        # the `.bz2` writer does, and returns nil, rather than the output stream.
+        def close
+          return if closed?
+
+          __getobj__.finish
+          @closed = true
+          @output.flush
+          nil
+        end
+
+        # Like #close, as `Zlib::GzipWriter#finish` is like its `#close`, apart from leaving the output stream open, which
+        # #close does too. Returns nil, rather than the output stream.
+        def finish
+          close
+        end
+
+        # Returns [true|false] whether the stream is closed, see #close, also on JRuby, whose `Zlib::GzipWriter#finish`
+        # leaves the gem's writer open, though it writes no more.
+        def closed?
+          @closed || __getobj__.closed?
         end
 
         # Like `Zlib::GzipWriter#flush`: writes what was written so far to the output stream, compressed, flushing it
@@ -101,6 +137,22 @@ module IOStreams
           end
           @output.flush if defined?(::JRuby)
           self
+        end
+
+        private
+
+        # Does not answer `#to_io`, see #method_missing.
+        def respond_to_missing?(name, include_private)
+          name != :to_io && super
+        end
+
+        # Raises NoMethodError for `#to_io`, which converts an object to the IO that it is, such as for `IO.select`,
+        # which this stream is not, rather than return the output stream, as `Zlib::GzipWriter#to_io` does. Every other
+        # method is passed on to the gem's writer, see `IOStreams::Writable::Adapter`.
+        def method_missing(name, ...)
+          return super unless name == :to_io
+
+          ::Kernel.raise(::NoMethodError.new("undefined method 'to_io' for an instance of #{self.class}", name, receiver: self))
         end
       end
 
