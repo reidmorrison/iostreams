@@ -59,11 +59,11 @@ ENV["TZ"] = "UTC"
 # https://github.com/jruby/jruby/issues/9883 and https://github.com/jruby/activerecord-jdbc-adapter/issues/1235.
 Java::JavaUtil::TimeZone.setDefault(Java::JavaUtil::TimeZone.getTimeZone("UTC")) if RUBY_ENGINE == "jruby"
 
-# IOStreams reports that `.enc` with symmetric-encryption 4, which the Gemfile installs until 5 is released, is
-# deprecated once in a process, the first time that it uses it, see `IOStreams::SymmetricEncryption::Version4`. So it
-# uses it here, with deprecation warnings off, which Minitest has turned on, so that no test, of this suite or of the
-# v2.2 upgrade suite, which loads this helper, reports it. test/symmetric_encryption_test.rb checks it in processes of
-# its own.
+# IOStreams reports that `.enc` with symmetric-encryption 4, which the Gemfile installs when
+# SYMMETRIC_ENCRYPTION_VERSION names it, as one job of CI does, is deprecated once in a process, the first time that it
+# uses it, see `IOStreams::SymmetricEncryption::Version4`. So it uses it here, with deprecation warnings off, which
+# Minitest has turned on, so that no test, of this suite or of the v2.2 upgrade suite, which loads this helper, reports
+# it. test/symmetric_encryption_test.rb checks it in processes of its own.
 deprecated           = Warning[:deprecated]
 Warning[:deprecated] = false
 IOStreams::SymmetricEncryption.reader_class

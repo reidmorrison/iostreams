@@ -4,10 +4,11 @@ require "iostreams"
 
 # A stand-in for the format of `.enc` files that symmetric-encryption 5 provides, `SymmetricEncryption::IOStreams`, which
 # the tests of symmetric-encryption 5 set as that constant while they run, see .install and
-# test/symmetric_encryption_test.rb, since the Gemfile installs 4.6 until 5 is released. Its writer writes a line that names the options that it was given, and then the data with ROT13, and its
-# reader reads it back, so that a test can tell that the format read and wrote a file, and with which options. Its
-# reader yields a stream with only `#read`, and its writer one with only `#write`, as a format need only yield, or
-# without compression one with #write and #<<.
+# test/symmetric_encryption_test.rb, so that they run whichever version the Gemfile installs, also 4.6 when
+# SYMMETRIC_ENCRYPTION_VERSION names it, as one job of CI does. Its writer writes a line that names the options that it
+# was given, and then the data with ROT13, and its reader reads it back, so that a test can tell that the format read
+# and wrote a file, and with which options. Its reader yields a stream with only `#read`, and its writer one with only
+# `#write`, as a format need only yield, or without compression one with #write and #<<.
 module SymmetricEncryptionFiveStub
   def self.rot13(data)
     data.tr("A-Za-z", "N-ZA-Mn-za-m")
