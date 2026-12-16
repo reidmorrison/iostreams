@@ -51,12 +51,13 @@ gem "parquet", platform: :ruby # A Rust extension, which JRuby cannot load.
 gem "pg", platform: :ruby # A C extension, which JRuby cannot load, so JRuby reads PostgreSQL with AR-JDBC, see below.
 gem "rubyzip"
 gem "sqlite3", platform: :ruby # A C extension, which JRuby cannot load, so JRuby reads SQLite with AR-JDBC, see below.
-# For .enc files, and the Symmetric Encryption keyring of .encrypted files. The tests use 4.6 unless
-# SYMMETRIC_ENCRYPTION_VERSION names another version, such as "~> 5.0", since 5.0 changed the exceptions that it raises
-# for data that it cannot decrypt, which IOStreams does not handle yet.
+# For .enc files, and the Symmetric Encryption keyring of .encrypted files. The tests use 5.x unless
+# SYMMETRIC_ENCRYPTION_VERSION names another version, such as "~> 4.6", with which CI also tests on Ruby 3.4 until
+# IOStreams v4.0 drops symmetric-encryption 4. Limited to a major version, so that the next one, as 5.0 did, cannot fail
+# CI without a change here.
 symmetric_encryption = ENV.fetch("SYMMETRIC_ENCRYPTION_VERSION", "")
 if symmetric_encryption.empty?
-  gem "symmetric-encryption", "~> 4.6"
+  gem "symmetric-encryption", "~> 5.0"
 else
   gem "symmetric-encryption", symmetric_encryption
 end
