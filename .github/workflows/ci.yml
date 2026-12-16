@@ -36,7 +36,7 @@ jobs:
         run: bundle exec rubocop --format github
 
   test:
-    name: "Test: Ruby ${{ matrix.ruby }}${{ matrix.activerecord && format(', Active Record {0}', matrix.activerecord) || '' }}"
+    name: "Test: Ruby ${{ matrix.ruby }}${{ matrix.activerecord && format(', Active Record {0}', matrix.activerecord) || '' }}${{ matrix.symmetric_encryption && format(', symmetric-encryption {0}', matrix.symmetric_encryption) || '' }}"
     runs-on: ubuntu-latest
     # Tests take about 7 minutes; without a limit a hang runs for six hours.
     timeout-minutes: 30
@@ -47,13 +47,21 @@ jobs:
       fail-fast: false
       matrix:
         ruby: [3.3, 3.4, "4.0", jruby]
-        # Measure coverage on one MRI version only.
+        # "" for the version of symmetric-encryption that the Gemfile installs by default. A key of the matrix, so that
+        # the last entry of include, which overwrites it, is a job of its own: an entry that overwrites no value of the
+        # matrix is merged into each job that it matches instead, as the other two entries are.
+        symmetric_encryption: [""]
         include:
+          # Measure coverage on one MRI version only.
           - ruby: 3.4
             coverage: true
           # The earliest Ruby with the earliest Active Record that IOStreams reads queries with, see the Gemfile.
           - ruby: 3.3
             activerecord: "7.2.3"
+          # symmetric-encryption 4, which IOStreams v3 still reads and writes .enc with, see the Gemfile, until v4.0
+          # drops it.
+          - ruby: 3.4
+            symmetric_encryption: "~> 4.6"
     # The databases that the query tests read, see test/query/query_helper.rb, which JRuby reads with the adapters of
     # AR-JDBC, whose drivers are jars, since it cannot load the C extensions of their drivers, see the Gemfile.
     services:
@@ -83,6 +91,7 @@ jobs:
           --health-retries 20
     env:
       ACTIVERECORD_VERSION: ${{ matrix.activerecord }}
+      SYMMETRIC_ENCRYPTION_VERSION: ${{ matrix.symmetric_encryption }}
       POSTGRES_URL: postgres://postgres:postgres@localhost:5432/iostreams_test
       MYSQL_URL: mysql2://root:mysql@127.0.0.1:3306/iostreams_test
       # Installs the drivers of MySQL, see the Gemfile, whose mysql2 builds with the MySQL client library, which the
