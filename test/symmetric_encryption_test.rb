@@ -18,7 +18,7 @@ class SymmetricEncryptionTest < Minitest::Test
     let(:v3_options) { %i[buffer_size version compress cipher_name header random_key random_iv] }
 
     # Skips the test unless the installed symmetric-encryption is version 4, which does not provide the format of `.enc`
-    # files, as it is until version 5 is released, and the Gemfile installs it.
+    # files, and which the Gemfile installs when SYMMETRIC_ENCRYPTION_VERSION names it, as one job of CI does.
     def skip_unless_symmetric_encryption4
       return unless ::SymmetricEncryption.const_defined?(:IOStreams, false)
 
