@@ -546,11 +546,15 @@ class StreamIOTest < Minitest::Test
         end
 
         # So that a path discards its file, see `IOStreams::Utils.finish_or_abort`, rather than keep one that is not
-        # complete, as it would were the block to raise. The gems that write `.gz` and `.bz2`, and compress `.enc`,
-        # raise for the end of the data written again, IOStreams for the others.
+        # complete, as it would were the block to raise. On MRI the gems that write `.gz` and `.bz2`, and compress `.enc`,
+        # raise for the end of the data written again, IOStreams for the others, and on JRuby for `.gz` and `.enc` too,
+        # see `IOStreams::Gzip::Writer::Stream#check_failure`.
         it "raises once the block returns when #close failed, though the block rescued it, for the #{name.inspect} stream" do
-          if defined?(JRuby) && %i[gz gzip enc].include?(name)
-            skip("JRuby's Zlib::GzipWriter#finish ends the gzip data again after it failed, rather than raising")
+          # symmetric-encryption 5 writes `.enc` itself, see `IOStreams::SymmetricEncryption.writer_class`, compressing
+          # with a `Zlib::GzipWriter` of its own, which it ends again once the block returns.
+          if defined?(JRuby) && name == :enc && ::SymmetricEncryption.const_defined?(:IOStreams, false)
+            skip("On JRuby, symmetric-encryption 5 ends the gzip data again after #close failed, since JRuby's " \
+                 "Zlib::GzipWriter#finish then raises nothing, and keeps the file when the output stream recovers")
           end
 
           output = Class.new(StringIO) do
@@ -579,7 +583,8 @@ class StreamIOTest < Minitest::Test
           expected = name == :bz2 ? ::Bzip2::FFI::Error::SequenceError : CLOSED_WRITE_ERRORS.except(:zip).fetch(name, IOError)
 
           assert_instance_of expected, error
-          assert_match(/is not complete/, error.message) unless %i[gz gzip enc bz2].include?(name)
+          gem_raises = name == :bz2 || (!defined?(JRuby) && %i[gz gzip enc].include?(name))
+          assert_match(/is not complete/, error.message) unless gem_raises
         end
 
         it "closes within a stream that has no #flush, such as that of a format of the application, for the " \
