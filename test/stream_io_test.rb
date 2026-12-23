@@ -825,6 +825,29 @@ class StreamIOTest < Minitest::Test
       assert_equal "é,\n".b, IOStreams.stream(StringIO.new(output.string)).stream(:enc).read.b
     end
 
+    # As Ruby converts what `IO#putc` writes to an IO with an external encoding, such as `File.open(name, "w:UTF-16LE")`:
+    # a character of a String, and the byte of an ASCII character, while the encode stream takes any other byte to be in
+    # the encoding that it writes, see `IOStreams::Encode::Writer`.
+    it "converts what #putc writes to the encoding set with #encoding" do
+      output = StringIO.new(+"".b)
+      IOStreams.stream(output).encoding("UTF-16LE").writer do |io|
+        io.write("a")
+        io.putc(10)
+        io.putc("été")
+      end
+
+      assert_equal "a\x00\n\x00\xE9\x00".b, output.string
+
+      output = StringIO.new(+"".b)
+      IOStreams.stream(output).encoding("Windows-1252").writer do |io|
+        io.putc("été")
+        io.putc(0xE9)
+        io.putc(0x141)
+      end
+
+      assert_equal "\xE9\xE9A".b, output.string
+    end
+
     # Rather than the output stream below it, which `SymmetricEncryption::Writer#flush` returns, so that what was written
     # to it was not encrypted.
     it "returns itself from #flush, as IO#flush returns the IO, for an uncompressed :enc stream" do
@@ -1372,14 +1395,18 @@ class StreamIOTest < Minitest::Test
       end
     end
 
-    it "writes the first character of a String in its encoding, and the byte of an Integer as binary data" do
+    # So that a writer of text, such as the encode stream, converts an ASCII character, as Ruby converts it for an IO
+    # with an external encoding, and takes any other byte to be in the encoding that it writes.
+    it "writes the first character of a String in its encoding, and the byte of an Integer as US-ASCII text or as " \
+       "binary data" do
       stream.putc("été")
       stream.putc("\xE9t\xE9".b.force_encoding("Windows-1252"))
       stream.putc("ab".encode("UTF-16LE"))
+      stream.putc(0x141)
       stream.putc(0xE9)
 
-      assert_equal ["é", "\xE9".b.force_encoding("Windows-1252"), "a".encode("UTF-16LE"), "\xE9".b], stream.written
-      assert_equal [Encoding::UTF_8, Encoding::Windows_1252, Encoding::UTF_16LE, Encoding::BINARY],
+      assert_equal ["é", "\xE9".b.force_encoding("Windows-1252"), "a".encode("UTF-16LE"), "A", "\xE9".b], stream.written
+      assert_equal [Encoding::UTF_8, Encoding::Windows_1252, Encoding::UTF_16LE, Encoding::US_ASCII, Encoding::BINARY],
                    stream.written.map(&:encoding)
     end
 

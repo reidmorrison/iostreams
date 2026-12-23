@@ -74,7 +74,7 @@ module IOStreams
 
     # Like `IO#putc`: writes the first character of a String, in its encoding, which can be several bytes, such as "é"
     # in UTF-8, and nothing for an empty String, otherwise the byte of an Integer, or of an object that converts to one
-    # with `#to_int`, such as a Float, modulo 256, as binary data, see #putc_byte. Returns the object.
+    # with `#to_int`, such as a Float, modulo 256, see #putc_byte. Returns the object.
     #
     # Raises TypeError for any other object, as `IO#putc` does, also for one that converts to a String with `#to_str`,
     # and RangeError for an Integer that does not fit in 32 bits.
@@ -90,12 +90,17 @@ module IOStreams
 
     private
 
-    # Returns [String] the byte that `IO#putc` writes for an object that is not a String, as binary data, raising as
-    # `IO#putc` raises, see #putc, since a StringIO writes it.
+    # Returns [String] the byte that `IO#putc` writes for an object that is not a String, raising as `IO#putc` raises,
+    # see #putc, since a StringIO writes it.
+    #
+    # An ASCII character is US-ASCII text, so that a writer of text, such as the encode stream, converts it, as Ruby
+    # converts it for an IO with an external encoding, such as "\n" to "\n\x00" in UTF-16LE, and any other byte is
+    # binary data, which such a writer takes to be in the encoding that it writes, see `IOStreams::Encode::Writer`.
     def putc_byte(object)
       buffer = ::StringIO.new(+"".b)
       buffer.putc(object)
-      buffer.string
+      byte = buffer.string
+      byte.ascii_only? ? byte.force_encoding(::Encoding::US_ASCII) : byte
     end
 
     # Returns [String|nil] the supplied lines, which are still to be written, with the lines of the objects, as
