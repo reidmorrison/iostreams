@@ -3,15 +3,11 @@
 module IOStreams
   module Paths
     class S3 < IOStreams::Path
-      # Reads an S3 object from its start to its end, one range at a time as the caller reads it, in the caller's
-      # thread, so that the object is not downloaded into a temp file first, and only one range is held in memory.
+      # Reads a range of an S3 object, from its start to its end by default, one range of up to `RANGE_SIZE` bytes at a
+      # time as the caller reads it, in the caller's thread, so that the object is not downloaded into a temp file first,
+      # and only one range is held in memory.
       #
-      # Every range after the first is read from the same object as the first, by its version id, or by its ETag when
-      # the bucket is not versioned, so that an object replaced while it is read raises
-      # `Aws::S3::Errors::PreconditionFailed`, rather than returning parts of both.
-      #
-      # Used internally by the S3 path, which makes each `get_object` request, so that it supplies its bucket, key and
-      # options, and tags each failure.
+      # Every range is read from the same object, see `Ranges`, which makes each request.
       class RangeReader
         include ChunkReader
 
@@ -27,17 +23,21 @@ module IOStreams
         end
 
         # Requests the first range, so that a failure of the request, such as an object that does not exist, raises
-        # before the object is read, and before `#copy_from` opens its target, as the HTTP `BodyReader` does.
+        # before the object is read, and before `#copy_from` opens its target, as the HTTP `BodyReader` does. A range of
+        # no bytes requests the size of the object instead, see `Ranges#size`, so that it raises too.
         #
         # Parameters:
-        #   request: [Proc]
-        #     Makes a `get_object` request for the object with the supplied parameters, and returns its response.
-        def initialize(request, range_size: RANGE_SIZE)
-          @request    = request
+        #   ranges: [IOStreams::Paths::S3::Ranges]
+        #     Makes the requests, each for the same object.
+        #
+        #   range: [IOStreams::ByteRange]
+        #     The bytes of the object to read, every byte by default.
+        def initialize(ranges, range = ByteRange.new(0), range_size: RANGE_SIZE)
+          @ranges     = ranges
           @range_size = range_size
-          @position   = 0
-          @size       = nil
-          @same       = {}
+          @position   = range.first
+          @stop       = range.stop
+          @ranges.size if range.empty?
           eof?
         end
 
@@ -47,41 +47,25 @@ module IOStreams
 
         private
 
-        # Requests the next range. Returns [String] the range, or nil at the end of the object, see `ChunkReader`.
+        # Requests the next range. Returns [String] the range, or nil at the end of the range or of the object, see
+        # `ChunkReader`.
         def next_chunk
-          return if @size && @position >= @size
+          stop = [@stop, @ranges.known_size].compact.min
+          return if stop && @position >= stop
 
-          response  = request_range
-          range     = response.body.read.force_encoding(Encoding::BINARY)
-          @position += range.bytesize
-          @size ||= total_size(response)
-          return range unless range.empty?
+          last  = @position + @range_size - 1
+          last  = [last, stop - 1].min if stop
+          chunk = @ranges.bytes(@position, last)
+          # A response without a range holds the rest of the object, see `Ranges#bytes`.
+          chunk = chunk.byteslice(0, stop - @position) if stop && chunk.bytesize > stop - @position
+          @position += chunk.bytesize
+          return chunk unless chunk.empty?
+
           # Rather than ending the object early.
-          raise(Errors::CommunicationsFailure, "S3 returned no data at byte #{@position} of #{@size}") if @position < @size
-        end
+          size = @ranges.known_size
+          return unless size && @position < size
 
-        # The path loads the AWS SDK before it reads, see `Sdk.load`.
-        def request_range
-          first     = @size.nil?
-          last_byte = @position + @range_size - 1
-          response  =
-            begin
-              @request.call(range: "bytes=#{@position}-#{last_byte}", **@same)
-            rescue Aws::S3::Errors::InvalidRange
-              raise unless first
-
-              # S3 cannot return a range of an empty object.
-              @request.call
-            end
-          @same = response.version_id ? {version_id: response.version_id} : {if_match: response.etag}.compact if first
-          response
-        end
-
-        # Returns [Integer] the size of the object, from the first response, such as `bytes 0-8388607/20971520`. A
-        # response without a range holds the whole object.
-        def total_size(response)
-          total = response.content_range&.split("/")&.last
-          total && total != "*" ? Integer(total) : @position
+          raise(Errors::CommunicationsFailure, "S3 returned no data at byte #{@position} of #{size}")
         end
       end
     end
