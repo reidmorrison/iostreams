@@ -278,6 +278,8 @@ differ in what they detect when a file was changed:
 * **`.encrypted`** authenticates each frame of the file before it hands on the frame's plaintext, so a frame that was
   changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
+  The signature of a signed file, which the AWS Encryption SDKs write by default, can only be checked once the whole
+  file has been read, as with PGP, see [Signed files](encryption#signed-files).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
 * **`.enc` is authenticated only by Symmetric Encryption 5, with an authenticated cipher.** Symmetric Encryption 4,
   up to 4.6.0, writes no MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only
