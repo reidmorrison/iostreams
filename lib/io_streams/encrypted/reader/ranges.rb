@@ -15,21 +15,27 @@ module IOStreams
       # elsewhere, raises `IOStreams::Errors::Corrupt`, and the frames that the range does not cover are neither read nor
       # checked.
       #
-      # The size of the plaintext, which a range that runs to the end, or past it, needs, is found from the size of the
+      # The size of the plaintext, which a range that can reach its end needs, is found from the size of the
       # source: the final frame is the one that the rest of the bytes after the frames before it hold, with the length
       # that it records. A signed message ends with a footer after its final frame, of up to `Footer::MAX_LENGTH` bytes,
       # so the frames that can be the final one, at most two for a frame length of more than 40 bytes, are each asked
       # for its first bytes, from the last, until one starts the final frame. A range that ends within the least
-      # plaintext that the size of the source can hold does not need it.
+      # plaintext that the size of the source can hold does not need it. A range without an end, or that ends past the
+      # end of the plaintext, reads through the final frame, whose tag proves where the plaintext ends, also when it
+      # holds none of the range, such as a range that starts at or after the end, so that the plaintext that it returns
+      # is never cut short. A range that ends at the end of the plaintext reads only the frames that hold it, which
+      # hold every byte that it asks for.
       #
       # A source that does not know its size, such as a pipe, cannot seek either, so it reads its bytes up to the range
       # anyway: its frames are opened in turn from the first, as a whole read opens them, and the plaintext before the
-      # range is discarded.
+      # range is discarded. Once it reads the final frame, the source must end after it, or after the footer of a signed
+      # message, see #check_input_ending.
       #
       # Like every range, it proves only the frames that it reads: a message that was cut short after them is not
       # detected, and the signature of a signed message, which covers the whole message, is not verified. A frame that
       # it reads, which shows that the size of the source does not end the message where its frames do, raises
-      # `IOStreams::Errors::Corrupt`.
+      # `IOStreams::Errors::Corrupt`: the final frame, unless the source ends right after it, or after the footer of a
+      # signed message, and the frame that the size of the source ends with, when it is not the final frame.
       class Ranges
         include IOStreams::RangeSource
 
@@ -66,33 +72,40 @@ module IOStreams
         end
 
         # Yields the stream of the plaintext of the supplied `IOStreams::ByteRange`, see `IOStreams::RangeSource#reader`,
-        # which reads the frames that cover it, from the source, see Frames. A range that runs past the end of the
-        # plaintext reads that within it, and one that starts at or after its end, or holds no bytes, reads none, without
-        # reading any frames. Returns the result of the block.
+        # which reads the frames that cover it, from the source, see Frames. A range that ends past the end of the
+        # plaintext, or has no end, reads that within it, and one that starts at or after its end reads none, both
+        # reading through the final frame, see Ranges. A range of no bytes reads no frames. Returns the result of the
+        # block.
         def reader(range, &)
           return yield(nothing) if range.empty?
 
           stored = @source.size
           return sequential(range, &) if stored.nil?
+          return frames(range, @body.sequence_at(range.stop - 1), nil, &) if range.stop && range.stop <= least_size(stored)
 
-          least = least_size(stored)
-          final = nil
-          if range.endless? || range.stop > least
-            final, least = final_frame
-            range        = range.within(least)
-            return yield(nothing) if range.empty?
-          end
+          final, size = final_frame
+          return frames(range, @body.sequence_at(range.stop - 1), final, &) if range.stop && range.stop <= size
 
-          first = @body.sequence_at(range.first)
-          last  = @body.sequence_at(range.stop - 1)
-          from  = @header_length + @body.offset(first)
-          to    = @header_length + @body.offset(last) + @body.longest_frame
-          @source.reader(ByteRange.new(from, to)) do |input|
-            yield(Frames.new(input, @body.at(first), range, least: least, final: final))
-          end
+          frames(ByteRange.new(range.first), final, final, &)
         end
 
         private
+
+        # Yields the plaintext of the range, see #reader, from the frames from the one that holds its first byte, or the
+        # last frame, when it starts after it, to the last frame, which the range of the source asks for. That range also
+        # holds the length of the footer of a signed message, when the last frame is the final one, see #check_ending.
+        #
+        # Parameters
+        #   final: [Integer]
+        #     The sequence number of the final frame, when the size of the source has told it, see #final_frame.
+        def frames(range, last, final)
+          first = [@body.sequence_at(range.first), last].min
+          from  = @header_length + @body.offset(first)
+          to    = @header_length + @body.offset(last) + @body.longest_frame + (@signed ? Footer::LENGTH_SIZE : 0)
+          @source.reader(ByteRange.new(from, to)) do |input|
+            yield(Frames.new(input, @body.at(first), range, final: final, ending: method(:check_ending)))
+          end
+        end
 
         # Returns [IOStreams::RangeWindow] a stream that holds no bytes.
         def nothing
@@ -104,7 +117,7 @@ module IOStreams
         # in the source.
         def sequential(range)
           @source.reader(ByteRange.new(@rest_end)) do |input|
-            yield(Frames.new(Joined.new(@rest, input), @body.at(1), range, least: 0, final: nil))
+            yield(Frames.new(Joined.new(@rest, input), @body.at(1), range, final: nil, ending: method(:check_input_ending)))
           end
         end
 
@@ -147,6 +160,34 @@ module IOStreams
           nil
         end
 
+        # Raises unless the final frame of the supplied sequence number, which holds the supplied number of bytes of
+        # plaintext, and which was just read from the input, ends the message where the source ends: the source ends
+        # right after it, or for a signed message, after the footer that follows it, whose length the input holds next,
+        # see `IOStreams::Encrypted::Footer.size`.
+        def check_ending(input, sequence, length)
+          rest  = @source.size - @header_length - @body.size_ending(sequence, length)
+          rest -= Footer.size(input) if @signed
+          return if rest.zero?
+
+          raise(Encrypted.corrupt("The encrypted data ends within the signature in its footer")) if rest.negative?
+
+          raise(more_data)
+        end
+
+        # Raises unless the input, of a source that does not know its size, ends right after the final frame that was
+        # just read from it, or after the footer of a signed message, which it reads, see `IOStreams::Encrypted::Footer`,
+        # without verifying its signature, as a whole read checks the end of a message.
+        def check_input_ending(input, _sequence, _length)
+          Footer.read(input) if @signed
+          more = input.read(1)
+          raise(more_data) unless more.nil? || more.empty?
+        end
+
+        # Returns [IOStreams::Errors::StreamFailure] the failure for data after the end of the message.
+        def more_data
+          Encrypted.corrupt("The encrypted data holds more data after its #{@signed ? 'footer' : 'final frame'}")
+        end
+
         # Returns [IOStreams::Errors::StreamFailure] the failure for a source whose size is not that of a message.
         def size_failure(stored)
           footer = @signed ? ", then a footer of up to #{Footer::MAX_LENGTH} bytes" : ""
@@ -160,8 +201,8 @@ module IOStreams
         # plaintext within the range once its tag verifies. It ends at the end of the range, or of the final frame.
         #
         # A frame that shows that the size of the source does not end the message where its frames do raises: the final
-        # frame, when its plaintext ends before the least that the size holds, or when it is not the frame that the size
-        # ends with, and that frame, when it is not the final one.
+        # frame, when it is not the frame that the size ends with, or the source does not end after it, see
+        # `Ranges#check_ending`, and the frame that the size ends with, when it is not the final one.
         class Frames
           include ChunkReader
 
@@ -175,18 +216,20 @@ module IOStreams
           #   range: [IOStreams::ByteRange]
           #     The range of the plaintext to hand on, which that frame, or one after it, holds the start of.
           #
-          #   least: [Integer]
-          #     The least bytes of plaintext that the size of the source says the message holds, or 0 when it is not known.
-          #
           #   final: [Integer]
           #     The sequence number of the final frame, which the size of the source ends with, or nil when it is not known.
-          def initialize(input, body, range, least:, final:)
+          #
+          #   ending: [#call]
+          #     Called with the input, the sequence number of the final frame and the bytes of its plaintext, once the
+          #     final frame is read, to raise unless the source ends after it, see `Ranges#check_ending` for a source
+          #     whose size is known and `Ranges#check_input_ending` for one whose size is not.
+          def initialize(input, body, range, final:, ending:)
             @input    = input
             @body     = body
             @first    = range.first
             @stop     = range.stop
-            @least    = least
             @final    = final
+            @ending   = ending
             @position = body.position(body.sequence)
             @ended    = false
           end
@@ -206,7 +249,7 @@ module IOStreams
             plaintext, final = Reader.tag_failure { @body.open(@input) }
             start            = @position
             @position       += plaintext.bytesize
-            check(sequence, final)
+            check(sequence, final, plaintext.bytesize)
             @ended = final
 
             from = [@first - start, 0].max
@@ -214,19 +257,20 @@ module IOStreams
             to > from ? plaintext.byteslice(from, to - from) : "".b
           end
 
-          # Raises when the frame of the supplied sequence number, which was just opened, shows that the size of the
-          # source does not end the message where its frames do.
-          def check(sequence, final)
+          # Raises when the frame of the supplied sequence number, which was just opened, and holds the supplied number of
+          # bytes of plaintext, shows that the size of the source does not end the message where its frames do.
+          def check(sequence, final, length)
             if final
-              return if @position >= @least && (@final.nil? || sequence == @final)
+              if @final && sequence != @final
+                raise(Encrypted.corrupt("Frame #{sequence} of the encrypted data is its final frame, but its size holds " \
+                                        "more frames: more data follows its final frame"))
+              end
 
-              raise(Encrypted.corrupt("Frame #{sequence} of the encrypted data is its final frame, but its size holds " \
-                                      "more frames: more data follows its final frame"))
+              @ending.call(@input, sequence, length)
+            elsif sequence == @final
+              raise(Encrypted.corrupt("Frame #{sequence} of the encrypted data is not its final frame, though its size " \
+                                      "ends with it: it was cut short"))
             end
-            return unless sequence == @final
-
-            raise(Encrypted.corrupt("Frame #{sequence} of the encrypted data is not its final frame, though its size " \
-                                    "ends with it: it was cut short"))
           end
         end
 

@@ -28,6 +28,23 @@ module IOStreams
       #   input: [#read]
       #     The IO that holds the message, where its final frame ends.
       def self.read(input)
+        length    = signature_length(input)
+        signature = length.zero? ? "" : input.read(length)
+        if signature.nil? || signature.bytesize < length
+          raise(Encrypted.corrupt("The encrypted data ends within the signature in its footer"))
+        end
+
+        new(signature)
+      end
+
+      # Returns [Integer] the number of bytes of the footer that the input holds where the final frame of its message
+      # ends, the length of its signature and the signature, reading only that length, see .read for what it raises.
+      def self.size(input)
+        LENGTH_SIZE + signature_length(input)
+      end
+
+      # Returns [Integer] the length of the signature, which the input holds next, reading nothing after it.
+      def self.signature_length(input)
         size = input.read(LENGTH_SIZE)
         if size.nil? || size.empty?
           raise(Encrypted.corrupt("The encrypted data ends after its final frame, without the footer that holds its " \
@@ -37,14 +54,9 @@ module IOStreams
           raise(Encrypted.corrupt("The encrypted data ends within the length of the signature in its footer"))
         end
 
-        length    = size.unpack1("n")
-        signature = length.zero? ? "" : input.read(length)
-        if signature.nil? || signature.bytesize < length
-          raise(Encrypted.corrupt("The encrypted data ends within the signature in its footer"))
-        end
-
-        new(signature)
+        size.unpack1("n")
       end
+      private_class_method :signature_length
 
       private_class_method :new
 
