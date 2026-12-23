@@ -546,9 +546,10 @@ class StreamIOTest < Minitest::Test
         end
 
         # So that a path discards its file, see `IOStreams::Utils.finish_or_abort`, rather than keep one that is not
-        # complete, as it would were the block to raise. On MRI the gems that write `.gz` and `.bz2`, and compress `.enc`,
-        # raise for the end of the data written again, IOStreams for the others, and on JRuby for `.gz` and `.enc` too,
-        # see `IOStreams::Gzip::Writer::Stream#check_failure`.
+        # complete, as it would were the block to raise. Here the gem that writes `.bz2`, and on MRI that of `.gz`, which
+        # also compresses `.enc`, raise as before: bzip2-ffi since it had ended this short data before the output stream
+        # failed, and MRI's gzip for any request once ending its data failed. IOStreams raises IOError for the others, see
+        # `IOStreams::Gzip::Writer::Stream#check_failure` and `IOStreams::Bzip2::Writer::Stream#check_failure`.
         it "raises once the block returns when #close failed, though the block rescued it, for the #{name.inspect} stream" do
           # symmetric-encryption 5 writes `.enc` itself, see `IOStreams::SymmetricEncryption.writer_class`, compressing
           # with a `Zlib::GzipWriter` of its own, which it ends again once the block returns.

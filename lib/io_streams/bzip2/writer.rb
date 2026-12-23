@@ -52,19 +52,17 @@ module IOStreams
       # The end of the bzip2 data is written when the block returns, including when it leaves early, such as with
       # `break`. It is not written when the block raises, or its thread is killed, so that the output does not look like
       # a complete file of the partial data, see `IOStreams::AbortableOutput`, unless the block closed the stream first,
-      # which writes it at once, see `Stream#close`.
+      # which writes it at once, see `Stream#close`. When the block's `#close` failed, this method raises once the block
+      # returns, even when the block rescued that failure, see `Stream#complete`.
       def self.stream(output_stream, autoclose: false, block_size: nil, work_factor: nil)
         check(autoclose: autoclose, block_size: block_size, work_factor: work_factor)
 
         output = AbortableOutput.new(output_stream)
         io     = ::Bzip2::FFI::Writer.new(output, autoclose: autoclose, block_size: block_size, work_factor: work_factor)
-        # Frees the memory of libbz2, which the writer otherwise only frees once it is garbage collected.
-        finish = -> { io.close unless io.closed? }
-        abort  = lambda do
-          output.discard
-          finish.call
+        stream = Stream.new(io, output)
+        Utils.finish_or_abort(finish: -> { stream.__send__(:complete) }, abort: -> { stream.__send__(:abandon) }) do
+          yield(stream)
         end
-        Utils.finish_or_abort(finish: finish, abort: abort) { yield(Stream.new(io, output)) }
       end
 
       # The stream that the writer yields: the `Bzip2::FFI::Writer`, with the methods of an IO that write, see
@@ -81,6 +79,7 @@ module IOStreams
         def initialize(bzip2_writer, output)
           super(bzip2_writer)
           @output = output
+          @failed = false
         end
 
         # Like `Bzip2::FFI::Writer#flush`: writes what was written so far to the output stream, compressed, ending the
@@ -99,15 +98,60 @@ module IOStreams
         # `autoclose: true`, which flushes it. Returns nil, as `IO#close` does, and does nothing once the stream is
         # closed, as `IO#close` does, rather than raise IOError, as the gem does. The writer ends the bzip2 data itself
         # once the block returns, so the block need not close the stream.
+        #
+        # When ending the data raises, such as when the output stream fails, the data is not complete, so the writer
+        # raises once the block returns, even when the block rescued the failure, as does #close, see #check_failure. A
+        # write or flush then raises the `Bzip2::FFI::Error::SequenceError` of the gem, which has begun to end the data.
         def close
+          check_failure
           bzip2_writer = __getobj__
           return if bzip2_writer.closed?
 
           # The gem answers once it is open only.
           closes_output = bzip2_writer.autoclose?
-          bzip2_writer.close
+          begin
+            bzip2_writer.close
+          rescue ::Exception # rubocop:disable Lint/RescueException -- whatever stops the end of the bzip2 data
+            @failed = true
+            raise
+          end
           @output.flush unless closes_output
           nil
+        end
+
+        private
+
+        # Ends the bzip2 data once the block of the writer returns, unless #close ended it, which also frees the memory of
+        # libbz2, which the gem otherwise only frees once its writer is garbage collected. Raises when #close failed to
+        # end it, even when the block rescued that failure, so that the output is not kept as a complete file, see
+        # #check_failure and `IOStreams::Utils.finish_or_abort`.
+        def complete
+          check_failure
+          bzip2_writer = __getobj__
+          bzip2_writer.close unless bzip2_writer.closed?
+        end
+
+        # Discards what is written from now on, see `IOStreams::AbortableOutput`, and ends the bzip2 data, unless #close
+        # ended it, so that the gem frees the memory of libbz2, once the block raises, or its thread is killed, since what
+        # was written is not complete, so that the output does not look like a complete file of it.
+        def abandon
+          @output.discard
+          bzip2_writer = __getobj__
+          bzip2_writer.close unless bzip2_writer.closed?
+        end
+
+        # Raises once #close failed to end the bzip2 data, see #close, so that the writer does not keep the output as a
+        # complete file, see #complete. The gem raises nothing then, but ends the data again as though nothing had failed,
+        # writing the rest of it after the part that the output stream failed to write, which damages the file. So the
+        # data is abandoned instead, see #abandon, which frees the memory of libbz2. The gem raises then when it cannot
+        # end the data again, as it did before IOStreams 3.1, such as its `Bzip2::FFI::Error::SequenceError` when it had
+        # ended the data before the output stream failed, or its `Bzip2::FFI::Error::ParamError` when it had freed libbz2
+        # before the output stream failed to close, with `autoclose: true`. Otherwise this method raises IOError.
+        def check_failure
+          return unless @failed
+
+          abandon
+          raise(::IOError, "The bzip2 data is not complete, since ending it with #close failed")
         end
       end
     end

@@ -112,13 +112,17 @@ module IOStreams
           @writer = writer
           @output = output
           @closed = false
+          @failed = false
         end
 
         # Like `IO#flush`: flushes the writer, which flushes the output stream, with the arguments of its `#flush`, and
         # returns self, as `IO#flush` returns the IO, rather than what the `#flush` of the gem's writer returns, what the
         # `#flush` of the output stream returns, such as the File of a path, which the application would then write to
         # without encrypting.
+        #
+        # Raises IOError once ending the data with #close failed, see #check_failure.
         def flush(...)
+          check_failure
           @writer.flush(...)
           self
         end
@@ -133,6 +137,10 @@ module IOStreams
         # takes the argument of the gem's `#close`, `close_child_stream`, as true, false or nil, so that code written for
         # the gem's writer, which IOStreams 3.0 yielded, keeps working, but leaves the output stream open even when it is
         # true, which asked the gem's writer to close it, as it did by default. Raises ArgumentError for any other.
+        #
+        # When ending the data raises, such as when the output stream fails as the last block of the cipher is written,
+        # the data is not complete, so .write raises once the block returns, even when the block rescued the failure,
+        # and the stream takes no more, see #check_failure.
         def close(close_child_stream = false) # rubocop:disable Style/OptionalBooleanParameter -- the gem's argument
           unless [true, false, nil].include?(close_child_stream)
             raise(::ArgumentError, "Invalid argument for #close of the stream of the .enc writer: " \
@@ -153,21 +161,38 @@ module IOStreams
         end
 
         # Ends the encrypted data, writing the last block of the cipher, after which this stream takes no more data, see
-        # #write_data, when #close closes it, or .write, once its block returns.
+        # #write_data, when #close closes it, or .write, once its block returns. Raises IOError once ending it failed,
+        # see #check_failure, rather than end it again.
         def finish_encryption
-          @writer.close(false)
+          check_failure
+          begin
+            @writer.close(false)
+          rescue ::Exception # rubocop:disable Lint/RescueException -- whatever stops the end of the encrypted data
+            @failed = true
+            raise
+          end
           @closed = true
+        end
+
+        # Raises IOError once ending the encrypted data failed, see #finish_encryption, so that the stream takes no more,
+        # and .write does not keep the output as a complete file once the block returns, even when the block rescued the
+        # failure: `SymmetricEncryption::Writer` raises nothing then, but goes on as though nothing had failed, encrypting
+        # what is written next, and ending the data again with another last block of the cipher, after the one that the
+        # output stream failed to write, which damages the file.
+        def check_failure
+          raise(::IOError, "The .enc data is not complete, since ending it with #close failed") if @failed
         end
 
         # Raises IOError once the encrypted data has ended, see #finish_encryption, as `IO#write` does once the IO is
         # closed, since `SymmetricEncryption::Writer#write` would encrypt the data after the last block of the cipher,
-        # which corrupts the file.
+        # which corrupts the file, and once ending it failed, see #check_failure.
         #
         # Asks its own state rather than `SymmetricEncryption::Writer#closed?`, which asks the output stream too, which
         # costs a write several times as much as this check.
         def write_data(data)
           raise(::IOError, "closed stream") if @closed
 
+          check_failure if @failed
           super
         end
       end
@@ -213,8 +238,13 @@ module IOStreams
 
         # Like `IO#flush`: flushes the gzip stream, with the arguments of its `#flush`, which flushes the writer, and
         # returns self, see `Stream#flush`.
+        #
+        # Raises once ending the data with #close failed: on MRI the `Zlib::GzipFile::Error` of the gzip stream, as
+        # before, whose gem raises it since the compressed data has ended, and otherwise IOError, see
+        # `Stream#check_failure`.
         def flush(...)
           @compressor.flush(...)
+          check_failure
           self
         end
 

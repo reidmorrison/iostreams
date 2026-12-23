@@ -96,6 +96,26 @@ class SymmetricEncryptionWriterTest < Minitest::Test
         end.new
       end
 
+      # An output stream that counts its writes, and raises Errno::ENOSPC from the write numbered `failing_from` on, as a
+      # full disk does.
+      let :failing_output do
+        Class.new(StringIO) do
+          attr_accessor :failing_from
+          attr_reader :writes
+
+          def write(*)
+            @writes = (@writes || 0) + 1
+            raise(Errno::ENOSPC) if failing_from && @writes >= failing_from
+
+            super
+          end
+        end
+      end
+
+      let :failed_message do
+        "The .enc data is not complete, since ending it with #close failed"
+      end
+
       def decrypt(encrypted)
         ::SymmetricEncryption::Reader.open(StringIO.new(encrypted), &:read)
       end
@@ -236,6 +256,39 @@ class SymmetricEncryptionWriterTest < Minitest::Test
             end
 
             assert_equal "ab\n", decrypt(output.string)
+          end
+
+          # So that a path discards its file, see `IOStreams::Utils.finish_or_abort`, rather than keep one that cannot be
+          # decrypted, since the gem's writer would end the data again with another last block. With compression, the
+          # gzip data has ended, and test/gzip_writer_test.rb checks a failure to end it.
+          it "raises once the block returns when writing the last block of the cipher failed, though the block rescued " \
+             "it, and takes no more" do
+            # The writes of the data, the last of which writes the last block of the cipher.
+            counted = failing_output.new(+"".b)
+            IOStreams.stream(counted).stream(:enc, **options).writer { |io| io.write("id,name\n") }
+
+            output  = failing_output.new(+"".b)
+            written = nil
+            error   = assert_raises(IOError) do
+              IOStreams.stream(output).stream(:enc, **options).writer do |io|
+                io.write("id,name\n")
+                output.failing_from = counted.writes
+                assert_raises(Errno::ENOSPC) { io.close }
+                output.failing_from = nil
+                written = output.string.dup
+
+                # With compression, the gzip stream raises for what is written, since the gzip data has ended, on MRI the
+                # `Zlib::GzipFile::Error` of its gem.
+                writes = options.empty? ? [Zlib::GzipFile::Error, IOError] : [IOError]
+
+                [-> { io.write("a") }, -> { io.puts("a") }, -> { io.flush }].each { |request| assert_raises(*writes, &request) }
+                assert_equal failed_message, assert_raises(IOError) { io.close }.message
+                assert_equal written, output.string
+              end
+            end
+
+            assert_equal failed_message, error.message
+            assert_equal written, output.string
           end
         end
       end

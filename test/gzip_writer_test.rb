@@ -310,9 +310,10 @@ class GzipWriterTest < Minitest::Test
               written = output.string.dup
 
               refute_predicate io, :closed?
-              [-> { io.write("a") }, -> { io.puts("a") }, -> { io.flush }, -> { io.close }, -> { io.finish }].each do |request|
-                assert_equal failed_message, assert_raises(failed_error, &request).message
-              end
+              requests = [-> { io.write("a") }, -> { io.puts("a") }, -> { io.putc("a") }, -> { io.flush }, -> { io.close },
+                          -> { io.finish }]
+
+              requests.each { |request| assert_equal failed_message, assert_raises(failed_error, &request).message }
               assert_equal written, output.string
             end
           end
