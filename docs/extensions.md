@@ -179,6 +179,14 @@ platform, see [Errors](errors#what-each-stream-raises):
   IOStreams::Errors::StreamFailure: The file "data.csv" within the zip file /data/a.zip is corrupt: invalid entry CRC (expected 0x9d0b854a but got 0x1e367632)
   ~~~
 
+  On MRI, from rubyzip 3.9, a file larger than the zip file records raises rubyzip's own `Zip::EntrySizeError`
+  instead, as soon as more than that has been read, which is kept, tagged as `IOStreams::Errors::Corrupt` and naming
+  the zip file too:
+
+  ~~~
+  Zip::EntrySizeError: /data/a.zip: Entry 'data.csv' should be 448890B, but is larger when inflated.
+  ~~~
+
 A file that is not a zip file, or data that cannot be decompressed, also raises an exception tagged as
 `IOStreams::Errors::Corrupt`, naming the zip file too.
 
@@ -349,7 +357,8 @@ spreadsheet on S3 or HTTP, or within another stream, is first copied into a temp
 
 A spreadsheet is a zip file of parts, such as its worksheets. Before it reads the rows, IOStreams checks the size and the
 CRC32 of each part, which rubyzip does not, so that a damaged spreadsheet raises `IOStreams::Errors::Corrupt`, rather than
-reading wrong values, see [Errors](errors#what-each-stream-raises).
+reading wrong values, see [Errors](errors#what-each-stream-raises). From 3.9, rubyzip checks a part larger than the
+spreadsheet records itself, and raises its own `Zip::EntrySizeError` for it, which is kept, tagged as `Corrupt`.
 
 ### Writing an Excel spreadsheet
 

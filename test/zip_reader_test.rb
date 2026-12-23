@@ -268,12 +268,43 @@ class ZipReaderTest < Minitest::Test
           zip_file_name
         end
 
+        # Returns [String] the name of a zip file holding the data as "data.csv", compressed, which records the supplied
+        # size for it: in its local header, which starts the zip file, 22 bytes into it, and in its header in the central
+        # directory, 24 bytes into it, at the offset that the end record holds 16 bytes into it.
+        def zip_recording_size(size)
+          zip_file_name = File.join(dir, "size.zip")
+          Zip::File.open(zip_file_name, create: true) { |zip| zip.get_output_stream("data.csv") { |io| io.write(data) } }
+          bytes   = File.binread(zip_file_name)
+          central = bytes.byteslice(bytes.rindex("PK\x05\x06".b) + 16, 4).unpack1("V")
+          [22, central + 24].each { |offset| bytes[offset, 4] = [size].pack("V") }
+          File.binwrite(zip_file_name, bytes)
+          zip_file_name
+        end
+
+        # Returns [true|false] whether rubyzip, which reads zip files on MRI, raises its own error for a file that is
+        # larger than the zip file records, as soon as it has read more than that, as it does from 3.9, before IOStreams
+        # checks the size of the whole file. JRuby reads zip files with java.util.zip.
+        def rubyzip_checks_size?
+          !defined?(JRuby) && Gem::Version.new(Zip::VERSION) >= Gem::Version.new("3.9")
+        end
+
         # Returns [IOStreams::Errors::StreamFailure] that the block raises, once it checks that it is tagged with the
         # supplied kind of failure, and names the zip file as its display name.
         def assert_stream_failure(kind, zip_file_name, &)
           error = assert_raises(kind, &)
           assert_instance_of IOStreams::Errors::StreamFailure, error
           assert_equal zip_file_name, error.display_name
+          error
+        end
+
+        # Returns [Zip::EntrySizeError] that the block raises, the error of rubyzip from 3.9 for a file that is larger
+        # than the zip file records, once it checks that it is kept, tagged as Corrupt, that it names the zip file as its
+        # display name, and that its message starts with the zip file and names the file.
+        def assert_entry_size_error(zip_file_name, &)
+          error = assert_raises(IOStreams::Errors::Corrupt, &)
+          assert_instance_of Zip::EntrySizeError, error
+          assert_equal zip_file_name, error.display_name
+          assert_match(/\A#{Regexp.escape(zip_file_name)}: .*'data\.csv'/, error.message)
           error
         end
 
@@ -288,10 +319,37 @@ class ZipReaderTest < Minitest::Test
         it "raises Corrupt when the compressed data of the file is corrupt" do
           zip_file_name = corrupt_zip(Zip::Entry::DEFLATED)
 
+          # On MRI the flipped bit inflates the file to more data than the zip file records, which rubyzip finds from 3.9.
+          if rubyzip_checks_size?
+            assert_entry_size_error(zip_file_name) { IOStreams.path(zip_file_name).read }
+          else
+            error = assert_stream_failure(IOStreams::Errors::Corrupt, zip_file_name) { IOStreams.path(zip_file_name).read }
+            # Java checks the CRC32 before the size.
+            assert_match(/\AThe file "data.csv" within the zip file #{Regexp.escape(zip_file_name)} is corrupt: invalid entry (size|CRC)/,
+                         error.message)
+          end
+        end
+
+        it "raises Corrupt naming the file and the zip file when the file is larger than the zip file records" do
+          zip_file_name = zip_recording_size(data.bytesize - 1)
+
+          if rubyzip_checks_size?
+            # rubyzip raises its own error, which is kept, tagged, as soon as it has read more than the zip file records.
+            assert_entry_size_error(zip_file_name) { IOStreams.path(zip_file_name).read }
+          else
+            error = assert_stream_failure(IOStreams::Errors::Corrupt, zip_file_name) { IOStreams.path(zip_file_name).read }
+            assert_equal "The file \"data.csv\" within the zip file #{zip_file_name} is corrupt: invalid entry size " \
+                         "(expected #{data.bytesize - 1} but got #{data.bytesize} bytes)", error.message
+          end
+        end
+
+        it "raises Corrupt naming the file and the zip file when the file is smaller than the zip file records" do
+          zip_file_name = zip_recording_size(data.bytesize + 1)
+
+          # rubyzip does not check it, also from 3.9, so IOStreams does, once it has read the whole file.
           error = assert_stream_failure(IOStreams::Errors::Corrupt, zip_file_name) { IOStreams.path(zip_file_name).read }
-          # Java checks the CRC32 before the size.
-          assert_match(/\AThe file "data.csv" within the zip file #{Regexp.escape(zip_file_name)} is corrupt: invalid entry (size|CRC)/,
-                       error.message)
+          assert_equal "The file \"data.csv\" within the zip file #{zip_file_name} is corrupt: invalid entry size " \
+                       "(expected #{data.bytesize + 1} but got #{data.bytesize} bytes)", error.message
         end
 
         it "raises Corrupt for compressed data that cannot be decompressed" do

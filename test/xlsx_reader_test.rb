@@ -71,6 +71,29 @@ class XlsxReaderTest < Minitest::Test
         assert_match(%r{\AThe file "[^"]+" within the zip file archive/damaged.xlsx is corrupt: invalid entry CRC}, error.message)
       end
 
+      it "raises Corrupt for a part that is larger than the spreadsheet records for it" do
+        require "zip"
+        # The size of the first part, one byte less: in its local header, which starts the spreadsheet, 22 bytes into
+        # it, and in its header in the central directory, 24 bytes into it, at the offset that the end record holds 16
+        # bytes into it.
+        bytes   = spreadsheet.b
+        size    = bytes.byteslice(22, 4).unpack1("V")
+        central = bytes.byteslice(bytes.rindex("PK\x05\x06".b) + 16, 4).unpack1("V")
+        [22, central + 24].each { |offset| bytes[offset, 4] = [size - 1].pack("V") }
+
+        error = assert_raises(IOStreams::Errors::Corrupt) { damaged(bytes).read }
+        assert_equal "archive/damaged.xlsx", error.display_name
+        if Gem::Version.new(Zip::VERSION) >= Gem::Version.new("3.9")
+          # rubyzip, which reads the parts on every platform, raises its own error from 3.9, which is kept, tagged.
+          assert_instance_of Zip::EntrySizeError, error
+          assert_match(%r{\Aarchive/damaged.xlsx: .*'\[Content_Types\]\.xml'}, error.message)
+        else
+          assert_instance_of IOStreams::Errors::StreamFailure, error
+          assert_equal "The file \"[Content_Types].xml\" within the zip file archive/damaged.xlsx is corrupt: " \
+                       "invalid entry size (expected #{size - 1} but got #{size} bytes)", error.message
+        end
+      end
+
       it "raises Corrupt for a spreadsheet whose end record is cut short" do
         error = assert_raises(IOStreams::Errors::Corrupt) { damaged(spreadsheet.byteslice(0, spreadsheet.bytesize - 4)).read }
         assert_equal "archive/damaged.xlsx", error.display_name
