@@ -7,9 +7,10 @@ module IOStreams
       # a GET request that names the range in a Range header, whose body is read as the caller reads it, see
       # `BodyReader`.
       #
-      # A server that answers with 206 Partial Content sends the range. One that ignores the Range header and sends the
-      # whole file with 200 OK is read and discarded up to the range, and one that answers 416 Range Not Satisfiable for a
-      # range that starts at or after the end of the file sends none of it.
+      # A server that answers with 206 Partial Content sends the range, and a 206 that holds less of the range than the
+      # server says the file does, as from a server that limits the bytes of each response, raises. One that ignores the
+      # Range header and sends the whole file with 200 OK is read and discarded up to the range, and one that answers 416
+      # Range Not Satisfiable for a range that starts at or after the end of the file sends none of it.
       #
       # Every request after the first names the ETag of the first response with If-Match, when it sent a strong one, so
       # that a file replaced while its ranges are read raises, rather than returning bytes of both.
@@ -42,18 +43,18 @@ module IOStreams
         # requests its first byte, so that a file that does not exist raises `IOStreams::Errors::NotFound`.
         #
         # Raises [IOStreams::Errors::CommunicationsFailure] before the block runs when the server sends a range that
-        # starts after the one requested.
+        # starts after the one requested, or that ends before both it and the file do, when the server tells the size
+        # of the file, as a server may that limits the bytes of each response, rather than returning fewer bytes, as if
+        # the file ended there. A range that ends early, from a server that does not tell the size of the file, is read
+        # as it is sent.
         def reader(range)
           skip        = 0
           on_response = lambda do |response|
-            sent_from = response_start(response)
-            next false if sent_from.nil?
+            sent = response_bytes(response)
+            next false if sent.nil?
 
-            skip = range.first - sent_from
-            next true unless skip.negative?
-
-            raise(Errors::CommunicationsFailure, "The server sent the bytes from #{sent_from}, rather than from " \
-                                                 "#{range.first}, which were requested")
+            skip = bytes_before(range, *sent)
+            true
           end
           request = ->(&each_chunk) { @request.call(headers(range), on_response, &each_chunk) }
           # Once the response has arrived, which BodyReader waits for, so that `skip` is known.
@@ -61,6 +62,29 @@ module IOStreams
         end
 
         private
+
+        # Returns [Integer] the number of bytes of the body to discard before the supplied range, from the offset of the
+        # first byte that the body holds, and of the byte after its last, nil when it holds every byte to the end of the
+        # file.
+        #
+        # Raises [IOStreams::Errors::CommunicationsFailure] when the body starts after the range, or ends before both
+        # the range and the file do, when the size of the file is known.
+        def bytes_before(range, sent_from, sent_stop)
+          if sent_from > range.first
+            raise(Errors::CommunicationsFailure, "The server sent the bytes from #{sent_from}, rather than from " \
+                                                 "#{range.first}, which were requested")
+          end
+
+          # Without the size of the file, a body that ends before the range may end where the file does.
+          wanted_stop = [range.stop, @size].compact.min if @size
+          if sent_stop && wanted_stop && !range.empty? && sent_stop < wanted_stop
+            raise(Errors::CommunicationsFailure, "The server sent the bytes to #{sent_stop - 1}, rather than to " \
+                                                 "#{wanted_stop - 1}, of the bytes #{range} of a file of #{@size} " \
+                                                 "bytes that were requested")
+          end
+
+          range.first - sent_from
+        end
 
         # Returns [Hash<String, String>] the headers of a request for the range, with the If-Match of the first response.
         def headers(range)
@@ -70,22 +94,23 @@ module IOStreams
           headers
         end
 
-        # Returns [Integer|nil] the offset of the first byte of the body of the response: that of the range of a 206, 0 for
-        # the whole file, or nil for a 416, which holds none of it. Notes its size and ETag first.
+        # Returns [Array(Integer, Integer|nil)|nil] the offset of the first byte of the body of the response, and of the
+        # byte after its last: those of the range of a 206, 0 and nil for the whole file, or nil for a 416, which holds
+        # none of it. Notes its size and ETag first.
         #
         # Raises [IOStreams::Errors::CommunicationsFailure] for a 206 without a range that the client can read.
-        def response_start(response)
+        def response_bytes(response)
           note(response)
           case response.code
           when "416"
             nil
           when "206"
-            first = response["content-range"].to_s[%r{\Abytes (\d+)-\d+/}, 1]
-            raise(Errors::CommunicationsFailure, "The server sent a range without a Content-Range") unless first
+            sent = response["content-range"].to_s.match(%r{\Abytes (\d+)-(\d+)/})
+            raise(Errors::CommunicationsFailure, "The server sent a range without a Content-Range") unless sent
 
-            Integer(first)
+            [Integer(sent[1]), Integer(sent[2]) + 1]
           else
-            0
+            [0, nil]
           end
         end
 

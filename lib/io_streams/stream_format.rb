@@ -21,7 +21,7 @@ module IOStreams
 
     # The methods that this module gives a format for IOStreams' own use, which a format that answers every other method
     # itself, rather than extending this module, need not answer, see .missing_methods, so that it still registers. A
-    # format that does not answer them reads no ranges of its data, see `IOStreams::Builder#check_ranges`.
+    # format that does not answer them reads no ranges of its data, see `IOStreams::RangePipeline#check`.
     INTERNAL_METHODS = %i[open_ranges reads_ranges?].freeze
 
     # Returns [Array<Symbol>] the methods that a format registered with `IOStreams.register_extension` must respond to,
@@ -181,7 +181,7 @@ module IOStreams
     # Internal: returns [true|false] whether this format reads a range of its data from ranges of the bytes below it,
     # without reading the bytes before the range, see #open_ranges. False by default, since a compressed format, such as
     # gzip, can only find a byte of its data by reading every byte before it, so a range of the data of a path through
-    # its stream raises ArgumentError before anything is opened, see `IOStreams::Builder#check_ranges`. A format that
+    # its stream raises ArgumentError before anything is opened, see `IOStreams::RangePipeline#check`. A format that
     # can, such as one of authenticated frames of a fixed length, answers true and reads its ranges in #open_ranges.
     def reads_ranges?
       false
