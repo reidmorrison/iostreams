@@ -344,8 +344,12 @@ module IOStreams
     #
     # Its reads are not tagged with the kind of failure that an exception means, since the format alone knows it. A
     # format that tags them yields its own `IOStreams::BlockReader`, which already has these methods, see .for.
+    #
+    # The methods of an IO that write, such as `#puts`, raise NoMethodError when the stream lacks them, rather than write
+    # to the standard output, see `IOStreams::Delegation`.
     class Supplement < SimpleDelegator
       include ChunkReader
+      include Delegation
 
       # The number of bytes read from the stream at a time.
       BLOCK_SIZE = 65_536
