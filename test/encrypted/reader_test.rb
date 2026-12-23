@@ -290,17 +290,211 @@ class EncryptedReaderTest < Minitest::Test
       end
     end
 
-    describe "a message that IOStreams does not read" do
-      it "raises Corrupt for a signed message, naming its suite and the unsigned suite to write instead" do
-        signed = EncryptedMessages.build(plaintext, suite: IOStreams::Encrypted::Suite::COMMIT_KEY_ECDSA_P384)
+    describe "a signed message" do
+      let(:signing_key) { EncryptedMessages.new_signing_key }
+      let(:signed) { EncryptedMessages.signed(plaintext, signing_key: signing_key) }
+      let(:body_end) { EncryptedMessages.body_end(signed) }
+      let(:final) { EncryptedMessages.frame_offset(signed, 4, 16) }
 
-        assert_corrupt(signed, "".b,
-                       "The encrypted data is signed, with the algorithm suite 0x0578 " \
-                       "(AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384), which IOStreams does not read: have its writer use " \
-                       "the unsigned suite 0x0478 (AES_256_GCM_HKDF_SHA512_COMMIT_KEY), such as with " \
-                       "`--algorithm AES_256_GCM_HKDF_SHA512_COMMIT_KEY` in the AWS Encryption CLI")
+      # A keyring that records the encryption context of each message that it is asked to unwrap a data key of.
+      def recording(asked)
+        keyring = Object.new
+        keyring.define_singleton_method(:wrap) { |data_key, context| TEST_KEYRING.wrap(data_key, context) }
+        keyring.define_singleton_method(:unwrap) do |wrapped_keys, context|
+          asked << context.to_h
+          TEST_KEYRING.unwrap(wrapped_keys, context)
+        end
+        keyring
       end
 
+      it "reads the plaintext, once the signature in its footer verifies" do
+        assert_equal [plaintext, nil], read(signed)
+        assert_equal [plaintext, nil], read(signed, 1)
+        assert_equal [plaintext, nil], read(signed, 1000)
+        assert_equal ["".b, nil], read(EncryptedMessages.signed(""))
+        assert_equal [plaintext.byteslice(0, 32), nil], read(EncryptedMessages.signed(plaintext.byteslice(0, 32)))
+      end
+
+      it "reads a message whose encryption context holds other pairs beside the public key" do
+        message = EncryptedMessages.signed(plaintext, context: {"tenant" => "42", "zone" => "a"})
+
+        assert_equal [plaintext, nil], read(message, context: {"tenant" => "42"})
+        assert_equal [plaintext, nil], read(message, keyring: TEST_KEYRING, context: {"zone" => "a"})
+      end
+
+      it "reads a signature as long as a DER of P-384 can be" do
+        # A signature whose r and s each start with a byte of 0x80 or more takes 2 more bytes than one of 103.
+        messages = Array.new(40) { EncryptedMessages.signed(plaintext, signing_key: signing_key) }
+        messages.uniq! { |message| message.bytesize - EncryptedMessages.body_end(message) }
+
+        assert_operator messages.size, :>, 1
+        messages.each { |message| assert_equal [plaintext, nil], read(message) }
+      end
+
+      it "checks that a public key that reading requires is the one of the message" do
+        public_key = EncryptedMessages.public_key_of(signing_key)
+
+        assert_equal [plaintext, nil], read(signed, context: {"aws-crypto-public-key" => public_key})
+        assert_corrupt(signed, "".b, /holds "aws-crypto-public-key" => .*, where reading requires "aws-crypto-public-key"/,
+                       context: {"aws-crypto-public-key" => EncryptedMessages.public_key_of(EncryptedMessages.new_signing_key)})
+        assert_corrupt(encrypted, "".b, /lacks the key "aws-crypto-public-key"/, context: {"aws-crypto-public-key" => public_key})
+      end
+
+      it "raises Corrupt for a changed byte in the header, before any plaintext" do
+        header_length = EncryptedMessages.header_length(signed)
+
+        assert_corrupt(EncryptedMessages.flip(signed, 3), "".b, /the key commitment in its header is not the one/)
+        assert_corrupt(EncryptedMessages.flip(signed, header_length - 1), "".b, /authentication tag does not verify/)
+      end
+
+      it "raises Corrupt for a changed byte in a frame or the final frame, before its plaintext" do
+        frame = EncryptedMessages.frame_offset(signed, 2, 16)
+
+        assert_corrupt(EncryptedMessages.flip(signed, frame + 20), plaintext.byteslice(0, 16), /authentication tag/)
+        assert_corrupt(EncryptedMessages.flip(signed, body_end - 3), plaintext.byteslice(0, 48), /authentication tag/)
+      end
+
+      it "raises Corrupt for a changed byte in the signature, before the plaintext of the final frame" do
+        reason = "The encrypted data was changed or damaged: the signature in its footer does not verify with the public " \
+                 "key in its encryption context"
+
+        [body_end + 2, body_end + 10, signed.bytesize - 1].each do |offset|
+          assert_corrupt(EncryptedMessages.flip(signed, offset), plaintext.byteslice(0, 48), reason)
+        end
+      end
+
+      it "raises Corrupt for a signature that is not the DER of one, or that signs another message" do
+        reason = /the signature in its footer does not verify/
+        other  = EncryptedMessages.signed(plaintext, signing_key: signing_key)
+
+        ["".b, "\x30\x00".b, Random.bytes(103), signing_key.sign("SHA384", "other data")].each do |signature|
+          assert_corrupt(EncryptedMessages.signed(plaintext, signing_key: signing_key, signature: signature),
+                         plaintext.byteslice(0, 48), reason)
+        end
+        assert_corrupt(signed.byteslice(0, body_end) + other.byteslice(EncryptedMessages.body_end(other)..),
+                       plaintext.byteslice(0, 48), reason)
+      end
+
+      it "raises Corrupt for a signature over the body, or the header, alone" do
+        message = EncryptedMessages.signed(plaintext, signing_key: signing_key)
+        header  = EncryptedMessages.header_length(message)
+        body    = EncryptedMessages.body_end(message)
+
+        [message.byteslice(header...body), message.byteslice(0, header)].each do |part|
+          changed = message.byteslice(0, body) + EncryptedMessages.footer(signing_key.sign("SHA384", part))
+
+          assert_corrupt(changed, plaintext.byteslice(0, 48), /the signature in its footer does not verify/)
+        end
+      end
+
+      it "raises Corrupt for a changed length of the signature" do
+        length = signed.getbyte(body_end + 1)
+        longer = signed.dup.tap { |message| message.setbyte(body_end + 1, length + 1) }
+        shorter = signed.dup.tap { |message| message.setbyte(body_end + 1, length - 1) }
+
+        assert_corrupt(longer, plaintext.byteslice(0, 48), "The encrypted data ends within the signature in its footer")
+        assert_corrupt(shorter, plaintext.byteslice(0, 48), /the signature in its footer does not verify/)
+      end
+
+      it "raises Corrupt when the footer is removed or cut short, before the plaintext of the final frame" do
+        assert_corrupt(signed.byteslice(0, body_end), plaintext.byteslice(0, 48),
+                       "The encrypted data ends after its final frame, without the footer that holds its signature: it " \
+                       "was cut short")
+        assert_corrupt(signed.byteslice(0, body_end + 1), plaintext.byteslice(0, 48),
+                       "The encrypted data ends within the length of the signature in its footer")
+        assert_corrupt(signed.byteslice(0, signed.bytesize - 1), plaintext.byteslice(0, 48),
+                       "The encrypted data ends within the signature in its footer")
+      end
+
+      it "raises Corrupt when the final frame is removed, once the frames before it are handed on" do
+        assert_corrupt(signed.byteslice(0, final), plaintext.byteslice(0, 48),
+                       "The encrypted data ends after frames 1 to 3, without its final frame: it was cut short")
+      end
+
+      it "raises Corrupt for a byte after the footer, before the plaintext of the final frame" do
+        assert_corrupt("#{signed}\x00".b, plaintext.byteslice(0, 48), "The encrypted data holds more data after its footer")
+        assert_corrupt(signed + signed, plaintext.byteslice(0, 48), "The encrypted data holds more data after its footer")
+      end
+
+      it "raises Corrupt for an encryption context without a public key, before any keyring is asked" do
+        asked = []
+
+        assert_corrupt(EncryptedMessages.signed(plaintext, public_key: nil), "".b,
+                       "The encrypted data is signed, with the algorithm suite 0x0578 " \
+                       "(AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384), but its encryption context lacks the public key " \
+                       "\"aws-crypto-public-key\" that verifies its signature", keyring: recording(asked))
+        assert_empty asked
+      end
+
+      it "raises Corrupt for a public key that is not a compressed point of P-384, before any keyring is asked" do
+        asked      = []
+        compressed = EncryptedMessages.public_key_of(signing_key).unpack1("m0")
+        other      = OpenSSL::PKey::EC.generate("prime256v1").public_key.to_octet_string(:uncompressed)
+        # x of 48 bytes of 0xFF is more than the prime of the curve, and x of 1 is not that of a point of it.
+        not_valid  = ["not Base64!", "", [signing_key.public_key.to_octet_string(:uncompressed)].pack("m0"),
+                      ["\x02#{other.byteslice(1, 32)}".b].pack("m0"), ["\x02#{"\xFF" * 48}".b].pack("m0"),
+                      ["\x03#{"\x00" * 47}\x01".b].pack("m0"), ["\x04#{compressed.byteslice(1..)}".b].pack("m0"),
+                      [compressed].pack("m")]
+        not_valid.each do |public_key|
+          message = EncryptedMessages.signed(plaintext, signing_key: signing_key, public_key: public_key)
+
+          assert_corrupt(message, "".b, "The public key \"aws-crypto-public-key\" in the encryption context of the " \
+                                        "encrypted data is not the Base64 text of a compressed point of the curve " \
+                                        "P-384: #{IOStreams::Encrypted.quote(public_key)}", keyring: recording(asked))
+        end
+        assert_empty asked
+      end
+
+      it "raises Corrupt for a public key of another signing key, once the signature does not verify" do
+        other = EncryptedMessages.public_key_of(EncryptedMessages.new_signing_key)
+
+        assert_corrupt(EncryptedMessages.signed(plaintext, signing_key: signing_key, public_key: other),
+                       plaintext.byteslice(0, 48), /the signature in its footer does not verify/)
+      end
+
+      it "never reads a message whose public key was changed in its encryption context" do
+        other = EncryptedMessages.public_key_of(EncryptedMessages.new_signing_key)
+        # A keyring that does not bind the context to the wrapped data key, as a raw AES keyring does.
+        unbound = Object.new
+        def unbound.wrap(data_key, _context) = TEST_KEYRING.wrap(data_key, IOStreams::Encrypted::Context.new)
+        def unbound.unwrap(wrapped_keys, _context) = TEST_KEYRING.unwrap(wrapped_keys, IOStreams::Encrypted::Context.new)
+
+        [TEST_KEYRING, unbound].each do |keyring|
+          message = EncryptedMessages.signed(plaintext, keyrings: [keyring])
+          changed = message.sub(EncryptedMessages.header(message).context.public_key, other)
+
+          refute_equal message, changed
+          handed_on, error = read(changed, keyring: keyring)
+
+          assert_equal "".b, handed_on
+          if keyring == TEST_KEYRING
+            # The raw AES keyring authenticates the context with the wrapped data key, so its key does not unwrap it.
+            assert_kind_of IOStreams::Errors::MissingKey, error
+          else
+            assert_corrupt(changed, "".b, /authentication tag does not verify/, keyring: keyring)
+          end
+        end
+      end
+
+      it "raises Corrupt for an unsigned message whose encryption context holds a public key, before any keyring is asked" do
+        asked   = []
+        message = EncryptedMessages.build(plaintext, context: {"aws-crypto-public-key" => EncryptedMessages.public_key_of(signing_key)})
+
+        assert_corrupt(message, "".b, "The encryption context of the encrypted data holds the public key " \
+                                      "\"aws-crypto-public-key\" of a signature, but its algorithm suite 0x0478 " \
+                                      "(AES_256_GCM_HKDF_SHA512_COMMIT_KEY) does not sign", keyring: recording(asked))
+        assert_empty asked
+      end
+
+      it "raises Corrupt for a signed message without its footer that holds a frame after its final frame" do
+        unsigned = EncryptedMessages.build(plaintext)
+
+        assert_corrupt(signed.byteslice(0, body_end) + unsigned.byteslice(EncryptedMessages.frame_offset(unsigned, 2, 16), 48),
+                       plaintext.byteslice(0, 48), /the signature in its footer does not verify|ends within the signature/)
+      end
+    end
+
+    describe "a message that IOStreams does not read" do
       it "raises Corrupt for more than 16 wrapped data keys, before it reads any of them" do
         keyrings = Array.new(17) { TEST_KEYRING }
 

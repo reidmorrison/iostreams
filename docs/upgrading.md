@@ -36,9 +36,8 @@ So reading or copying such a file raises `ArgumentError` until a keyring is regi
 `IOStreams::Errors::MissingKey` when no registered keyring unwraps its data key, while writing one raises
 `ArgumentError` until a keyring is registered as `:default`. That includes the files that the
 [AWS Encryption CLI](encryption#other-languages-and-the-aws-encryption-cli) encrypts, which it names `.encrypted` by
-default, and which v3.0 copied as they were stored: v3.1 decrypts such a file only with a keyring of its key, and only
-when it was written in the unsigned suite 0x0478, raising `IOStreams::Errors::Corrupt` for the signed suite that the
-CLI writes by default.
+default, and which v3.0 copied as they were stored: v3.1 decrypts such a file only with a keyring of its key,
+verifying the signature of the signed suite that the CLI writes by default.
 
 Fix: to handle such a file as v3.0 did, choose its streams yourself. Read and write a name that ends in `.encrypted`
 as it is stored with `#raw`, or copy it with `convert: false`, and name the other streams of a name such as

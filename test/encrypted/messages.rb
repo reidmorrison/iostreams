@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "openssl"
 require "securerandom"
 require "stringio"
 
@@ -7,6 +8,9 @@ require "stringio"
 # data keys than a reader reads, or a longer frame length, and finds the parts of a message, so that a test can change
 # one of them.
 module EncryptedMessages
+  # The suite that signs each message.
+  SIGNED = IOStreams::Encrypted::Suite::COMMIT_KEY_ECDSA_P384
+
   # The bytes of a frame other than its plaintext: its sequence number, IV and tag.
   FRAME_OVERHEAD = 4 + 12 + 16
 
@@ -33,6 +37,56 @@ module EncryptedMessages
       rest = rest.byteslice(frame_length..)
     end
     message << body.seal_final(rest)
+  end
+
+  # Returns [String] a message of the plaintext in the signed suite, see .build, with the Base64 text of the public key
+  # of the signing key in its encryption context, followed by the footer that holds the signature, made with the
+  # signing key, over the header and the body. OpenSSL signs on every Ruby, also on JRuby, which verifies with the JDK.
+  #
+  # Parameters
+  #   signing_key: [OpenSSL::PKey::EC]
+  #     The private key of P-384 that signs the message.
+  #     Default: a new one
+  #
+  #   public_key: [String]
+  #     The public key that the encryption context holds, or nil for none.
+  #     Default: the Base64 text of the compressed point of the public key of the signing key
+  #
+  #   signature: [String]
+  #     The signature that the footer holds.
+  #     Default: the signature of the message, made with the signing key
+  def self.signed(plaintext, signing_key: new_signing_key, public_key: public_key_of(signing_key), signature: nil,
+                  context: {}, **)
+    pairs   = public_key.nil? ? context : context.merge(IOStreams::Encrypted::Context::PUBLIC_KEY => public_key)
+    message = build(plaintext, suite: SIGNED, context: pairs, **)
+    message << footer(signature || signing_key.sign("SHA384", message))
+  end
+
+  # Returns [OpenSSL::PKey::EC] a new private key of P-384.
+  def self.new_signing_key
+    OpenSSL::PKey::EC.generate("secp384r1")
+  end
+
+  # Returns [String] the Base64 text of the compressed point of the public key of the supplied key, as the encryption
+  # context of a signed message holds it: the byte 2 or 3 for a y that is even or odd, then x. It is built from the
+  # uncompressed point, since jruby-openssl 0.19.6 writes x of a compressed point without its leading zero bytes, or
+  # with a zero byte before a first byte of 0x80 or more.
+  def self.public_key_of(key)
+    point = key.public_key.to_octet_string(:uncompressed)
+    [[point.getbyte(-1).odd? ? 3 : 2].pack("C") + point.byteslice(1, 48)].pack("m0")
+  end
+
+  # Returns [String] the footer of the supplied signature: its length in 2 bytes, then the signature.
+  def self.footer(signature)
+    [signature.bytesize].pack("n") + signature.b
+  end
+
+  # Returns [Integer] the offset at which the body of the message ends, where the footer of a signed message starts,
+  # found by reading the frames of the supplied frame length.
+  def self.body_end(message, frame_length = 16)
+    offset = header_length(message)
+    offset += FRAME_OVERHEAD + frame_length while message.byteslice(offset, 4).unpack1("N") != 0xFFFF_FFFF
+    offset + FINAL_FRAME_OVERHEAD + message.byteslice(offset + 20, 4).unpack1("N")
   end
 
   # Returns [Integer] the number of bytes of the header of the message, with its tag.

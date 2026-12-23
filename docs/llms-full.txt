@@ -9393,7 +9393,7 @@ The exception that each stream raises when it cannot read the data, which is tag
 | `.bz2` | `Bzip2::FFI::Error::DataError`, such as its `MagicDataError`, or `Bzip2::FFI::Error::UnexpectedEofError`, or `IOStreams::Errors::StreamFailure` for empty data | Never | Never |
 | `.zst` | `RuntimeError` | Never | Never |
 | `.zip` | `IOStreams::Errors::StreamFailure` for a file whose size or CRC32 is not the one that the zip file records, though on MRI, from rubyzip 3.9, a file larger than the zip file records raises rubyzip's `Zip::EntrySizeError` instead, as soon as more than that has been read, which is kept. For a file that is not a zip file, or data that cannot be decompressed, `Zip::Error` from rubyzip on MRI, such as `Zip::DecompressionError`, or, from rubyzip 3.7, `NoMethodError`, `TypeError` or `ArgumentError` for a zip file whose end record is cut short, and `IOStreams::Errors::StreamFailure` on JRuby, which reads zip files with Java | `IOStreams::Errors::StreamFailure` | Never |
-| `.encrypted` | `IOStreams::Errors::StreamFailure` for data that is not `.encrypted` data, is changed, damaged or cut short, or has more data after its final frame, whose encryption context lacks a pair that the `context` option requires, or that uses a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys | Never | `IOStreams::Errors::StreamFailure` when no keyring unwraps any of the file's data keys, naming the key of each one, unless a keyring raised a failure of its own, tagged with its kind, which is raised instead |
+| `.encrypted` | `IOStreams::Errors::StreamFailure` for data that is not `.encrypted` data, is changed, damaged or cut short, or has more data after its final frame, or after the footer of a signed file, whose encryption context lacks a pair that the `context` option requires, a signed file whose signature does not verify, or that lacks its footer or a valid public key, a file that is not signed but holds a public key, or data that uses a part of the format that IOStreams does not read: version 1 of the format, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys | Never | `IOStreams::Errors::StreamFailure` when no keyring unwraps any of the file's data keys, naming the key of each one, unless a keyring raised a failure of its own, tagged with its kind, which is raised instead |
 | `.enc` | With symmetric-encryption 5, which tags its own exceptions, see [Streaming with IOStreams](https://encryption.reidmorrison.com/files.html#streaming-with-iostreams): `SymmetricEncryption::DecryptionError` for data that it cannot decrypt, the exception of a header that is not valid, or `Zlib::Error` for compressed data that it cannot decompress. With symmetric-encryption 4: `OpenSSL::Cipher::CipherError`, or the exceptions of `.gz` for compressed data. With either, `IOStreams::Errors::StreamFailure` for empty data | Never | With symmetric-encryption 5, `SymmetricEncryption::UnknownVersionError` for a version of the cipher that is not configured, and `SymmetricEncryption::ConfigError` when no cipher is configured. With symmetric-encryption 4, `SymmetricEncryption::CipherError` for a version of the cipher that is not configured |
 | `.xlsx`, `.xlsm` | `IOStreams::Errors::StreamFailure` for a workbook of Excel 97-2003 (`.xls`) or one protected by a password, whose message says so; `Zip::Error` from rubyzip, which opens the spreadsheet, for any other file that is not a zip file; `IOStreams::Errors::StreamFailure` tagged as `MissingEntry` for a `sheet_name` that no worksheet has; or `IOStreams::Errors::StreamFailure` for a zip file without the parts of a spreadsheet, a part whose size or CRC32 is not the one that the spreadsheet records (from rubyzip 3.9, which reads the parts on every platform, a part larger than the spreadsheet records raises rubyzip's `Zip::EntrySizeError` instead, which is kept), a part whose XML is not well formed, is not UTF-8, or declares a document type, or a cell after Excel's last column, XFD | Never | Never |
 | `.pgp`, `.gpg` | `IOStreams::Pgp::Failure` for data that is not PGP data, is cut short, including a signature that is cut short, which gpg itself does not report, or was changed, such as integrity protection or a signature that does not match it, or for data without integrity protection, unless `ignore_mdc_error: true` is supplied | Never | `IOStreams::Pgp::Failure` for a secret key that is not in the keyring, a passphrase that is missing or wrong, or the public key of a signature that is not in the keyring |
@@ -10090,7 +10090,8 @@ tenant's file, or an older copy of the same file. Requiring the pairs that a fil
 date, rejects a file that was swapped.
 
 Keys that start with `aws-crypto-` are reserved for the AWS Encryption SDK, so writing with one raises
-`ArgumentError`.
+`ArgumentError`. A [signed file](#signed-files) holds its public key under `aws-crypto-public-key`, which the `context`
+option can require when reading, as any other pair, so that only the file signed with that key is read.
 
 ## Other languages and the AWS Encryption CLI
 
@@ -10105,16 +10106,40 @@ example of decrypting and encrypting `.encrypted` files in Python. IOStreams is 
 not endorse it.
 
 IOStreams writes the unsigned algorithm suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY` (0x0478), which every SDK reads.
-The SDKs and the [AWS Encryption CLI](https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/crypto-cli.html)
-write the signed suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384` (0x0578) by default, which IOStreams does not
-read yet, so have a program that writes files for IOStreams choose the unsigned suite: in the CLI with
-`--algorithm AES_256_GCM_HKDF_SHA512_COMMIT_KEY`, or in an SDK with its algorithm suite setting. The CLI names the
-files that it encrypts `.encrypted` by default, so IOStreams reads such a file by its name, with a keyring that
-unwraps its data key. The CLI's `--decrypt-unsigned` mode, which accepts only unsigned files, decrypts the files that
-IOStreams writes.
+It reads both that suite and the signed suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384` (0x0578), which the SDKs
+and the [AWS Encryption CLI](https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/crypto-cli.html) write
+by default, verifying its signature, see [Signed files](#signed-files). The CLI names the files that it encrypts
+`.encrypted` by default, so IOStreams reads such a file by its name, with a keyring that unwraps its data key. The
+CLI's `--decrypt-unsigned` mode, which accepts only unsigned files, decrypts the files that IOStreams writes.
 
 The SDKs write frames of 4 KiB by default, where IOStreams writes 64 KiB, which encrypts faster. Every reader of the
 format reads a file of any frame length.
+
+### Signed files
+
+A file in the signed suite also holds an ECDSA signature, with the curve P-384 and SHA-384, over the whole file. Its
+writer made a key pair for that one file, put the public key in the file's encryption context, under the key
+`aws-crypto-public-key`, signed the file, and discarded the private key. IOStreams verifies the signature with that
+public key, and raises `IOStreams::Errors::Corrupt` when it does not verify, when the footer that holds it, after the
+final frame, is missing or cut short, or when the public key is missing or not valid, see [Failures](#failures).
+
+The signature matters only when a wrapping key separates the programs that read files from those that write them, as
+the permissions of an AWS KMS key can: the public key is part of the KMS encryption context, so a role that may only
+`kms:Decrypt` can read a file, but cannot write one that verifies. Without a signature, anyone who can read a file can
+also write one that other readers accept. With a raw AES or Symmetric Encryption keyring, whoever can unwrap a data
+key can also wrap one, so a signature adds nothing.
+
+The signature covers the whole file, so it can be verified only once the whole file has been read. Each frame is still
+authenticated by the data key before its plaintext is handed on, so a change to any frame raises before its plaintext
+is read. A file whose signature does not verify, however, raises only once the plaintext of every frame but the final
+one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the final frame is handed
+on only once the signature verifies. To process a signed file only once its signature verifies, read it once before
+processing it, or process it within a database transaction.
+
+Verifying the signature hashes the whole file with SHA-384, which takes longer than decrypting it: a signed file reads
+at about a third of the speed of an unsigned one on MRI, and about half on JRuby. IOStreams writes only unsigned files.
+To have the CLI or an SDK write unsigned files too, choose the unsigned suite: in the CLI with
+`--algorithm AES_256_GCM_HKDF_SHA512_COMMIT_KEY`, or in an SDK with its algorithm suite setting.
 
 ## Why AES-GCM
 
@@ -10141,7 +10166,7 @@ file, or hand on plaintext that it had not checked yet. So the format adds:
 | Protects | Does not protect |
 |----------|------------------|
 | A file's contents at rest and in transit, from anyone without a key that unwraps its data key | The file's name, its size to within a frame, and its timestamps |
-| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since files are not signed: anyone who can read a file can also write one |
+| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since IOStreams writes files that are not signed: anyone who can read one can also write one, see [Signed files](#signed-files) |
 | One plaintext per file, by key commitment | Plaintext in memory, in the temp files of zip, xlsx and Parquet, or wherever your application puts it |
 | | A file swapped for another one under the same key, unless the encryption context binds it, such as a tenant or date pair that the reader requires, see [Encryption context](#encryption-context) |
 
@@ -10151,7 +10176,8 @@ data of their choosing, see [Symmetric Encryption keyrings](#symmetric-encryptio
 
 AES-256 holds up against a quantum computer, which roughly halves the strength of a symmetric key, leaving about 128
 bits. A raw AES keyring never sends a key anywhere, so how a file travels to its store does not matter once it is
-encrypted.
+encrypted. The ECDSA P-384 signature of a [signed file](#signed-files) does not hold up: a quantum computer could forge
+it, so it is no lasting proof of who wrote a file, while the file's encryption is unaffected.
 
 An AWS KMS keyring is only as safe from a quantum computer as Ruby's TLS, since the data key crosses TLS in clear: the
 keyring sends it to KMS to encrypt it, and KMS returns it to decrypt it. Traffic recorded now could be decrypted later,
@@ -10191,14 +10217,17 @@ Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, ta
   that the credentials may not use.
 
 * **`IOStreams::Errors::Corrupt`:** the file was changed, damaged or cut short, or more data follows its final frame,
-  or it is not an `.encrypted` file at all, or its encryption context lacks a pair that the `context` option requires.
-  So does a file in a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578,
-  content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys, which IOStreams refuses
-  so that a hostile header cannot make it allocate gigabytes.
+  or the footer of a signed file, or it is not an `.encrypted` file at all, or its encryption context lacks a pair that
+  the `context` option requires. So does a [signed file](#signed-files) whose signature does not verify, whose
+  footer is missing or cut short, or whose encryption context lacks a valid public key, and a file that is not signed
+  but whose context holds a public key. So does a file in a part of the format that IOStreams does not read: version 1
+  of the format, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys, which
+  IOStreams refuses so that a hostile header cannot make it allocate gigabytes.
 
 Each frame is checked before its plaintext is handed on, so a damaged frame raises before any of its plaintext is
-read, while the frames before it have been read already, as with any other stream. To process a file only when the
-whole of it reads, read it once before processing it, or process it within a database transaction.
+read, while the frames before it have been read already, as with any other stream. The signature of a signed file is
+checked once the whole file has been read, before the plaintext of its final frame is handed on. To process a file
+only when the whole of it reads, read it once before processing it, or process it within a database transaction.
 
 Writing never leaves a file that a reader accepts unless the write finished: an exception raised within the block
 discards the file, and data written to an IO that you supply lacks its final frame, so reading it raises `Corrupt`.
@@ -11438,6 +11467,8 @@ differ in what they detect when a file was changed:
 * **`.encrypted`** authenticates each frame of the file before it hands on the frame's plaintext, so a frame that was
   changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
+  The signature of a signed file, which the AWS Encryption SDKs write by default, can only be checked once the whole
+  file has been read, as with PGP, see [Signed files](encryption#signed-files).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
 * **`.enc` is authenticated only by Symmetric Encryption 5, with an authenticated cipher.** Symmetric Encryption 4,
   up to 4.6.0, writes no MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only
@@ -11855,9 +11886,8 @@ So reading or copying such a file raises `ArgumentError` until a keyring is regi
 `IOStreams::Errors::MissingKey` when no registered keyring unwraps its data key, while writing one raises
 `ArgumentError` until a keyring is registered as `:default`. That includes the files that the
 [AWS Encryption CLI](encryption#other-languages-and-the-aws-encryption-cli) encrypts, which it names `.encrypted` by
-default, and which v3.0 copied as they were stored: v3.1 decrypts such a file only with a keyring of its key, and only
-when it was written in the unsigned suite 0x0478, raising `IOStreams::Errors::Corrupt` for the signed suite that the
-CLI writes by default.
+default, and which v3.0 copied as they were stored: v3.1 decrypts such a file only with a keyring of its key,
+verifying the signature of the signed suite that the CLI writes by default.
 
 Fix: to handle such a file as v3.0 did, choose its streams yourself. Read and write a name that ends in `.encrypted`
 as it is stored with `#raw`, or copy it with `convert: false`, and name the other streams of a name such as

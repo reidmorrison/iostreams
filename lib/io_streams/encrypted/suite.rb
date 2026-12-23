@@ -12,8 +12,8 @@ module IOStreams
     # only. See framework/algorithm-suites.md and framework/transitive-requirements.md of the specification:
     # https://github.com/awslabs/aws-encryption-sdk-specification/blob/master/framework/algorithm-suites.md
     #
-    # IOStreams writes COMMIT_KEY. COMMIT_KEY_ECDSA_P384, which the SDKs write by default, also signs each message with
-    # ECDSA, which IOStreams does not verify: it is known so that a reader can name it when it refuses it.
+    # IOStreams writes COMMIT_KEY, and reads both. COMMIT_KEY_ECDSA_P384, which the SDKs write by default, also signs
+    # each message with ECDSA, which the reader verifies, see Signature.
     class Suite
       # The keys that a suite derives from a data key: the key that encrypts the frames and the tag of the header, and
       # the commitment to the data key, which the header holds.

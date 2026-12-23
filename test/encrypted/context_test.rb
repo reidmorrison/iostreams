@@ -211,5 +211,15 @@ class EncryptedContextTest < Minitest::Test
         refute_equal context, context.to_h
       end
     end
+
+    describe "#public_key" do
+      it "returns the value of the key that holds the public key of a signed message, or nil" do
+        context = IOStreams::Encrypted::Context.parse(serialized(%w[aws-crypto-public-key AyMb], %w[tenant 42]))
+
+        assert_equal "AyMb", context.public_key
+        assert_nil IOStreams::Encrypted::Context.new("tenant" => "42").public_key
+        assert_nil IOStreams::Encrypted::Context.new.public_key
+      end
+    end
   end
 end

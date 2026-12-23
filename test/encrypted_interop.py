@@ -2,8 +2,8 @@
 
 Python's aws-encryption-sdk (Apache License 2.0), with a raw AES key and no AWS account:
 
-  encrypt <dir>  writes a message of each suite for each size in the sizes of <dir>/settings.json, that IOStreams
-                 then reads.
+  encrypt <dir>  writes a message of each suite, and of the SDK's default suite, which signs, for each size in the
+                 sizes of <dir>/settings.json, that IOStreams then reads.
   decrypt <dir>  decrypts each message that IOStreams wrote, listed in <dir>/written.json, and checks that a message
                  cut short and one with a flipped bit raise. Exits with 1 when a check fails.
 """
@@ -25,6 +25,8 @@ logging.getLogger("aws_encryption_sdk").setLevel(logging.CRITICAL + 1)
 SUITES = {
     "unsigned": Algorithm.AES_256_GCM_HKDF_SHA512_COMMIT_KEY,
     "signed": Algorithm.AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384,
+    # Written without an algorithm, in the suite that the SDK chooses by default.
+    "default": None,
 }
 
 
@@ -54,13 +56,14 @@ def provider(settings):
 
 def encrypt(directory, settings, client, keys):
     for suite, algorithm in SUITES.items():
+        options = {} if algorithm is None else {"algorithm": algorithm}
         for size in settings["sizes"]:
             message, _header = client.encrypt(
                 source=sample(size),
                 key_provider=keys,
                 encryption_context=settings["context"],
                 frame_length=settings["frame_length"],
-                algorithm=algorithm,
+                **options,
             )
             with open(os.path.join(directory, f"py_{suite}_{size}.encrypted"), "wb") as file:
                 file.write(message)
