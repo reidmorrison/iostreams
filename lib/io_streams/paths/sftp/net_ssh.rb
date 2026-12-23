@@ -6,8 +6,8 @@ module IOStreams
   module Paths
     class SFTP < IOStreams::Path
       # Translates the ssh options supplied for the sftp executable into options for net-ssh, which SFTP uses to
-      # list, check and delete files, such as with `SFTP#each_child`, `#exist?` and `#delete`, instead of the sftp
-      # executable, which only reads and writes them.
+      # list, check and delete files, and read ranges of them, such as with `SFTP#each_child`, `#exist?`, `#delete` and
+      # `read(range:)`, instead of the sftp executable, which only reads and writes whole files.
       #
       # The net-ssh options match those that SFTP passes to the sftp executable.
       module NetSSH
@@ -88,7 +88,8 @@ module IOStreams
             options[:verbose] = log_level(value)
           else
             raise(ArgumentError,
-                  "net-ssh, which lists, checks and deletes SFTP files, such as with #each_child, #exist? and #delete, " \
+                  "net-ssh, which lists, checks and deletes SFTP files, and reads ranges of them, such as with " \
+                  "#each_child, #exist?, #delete and read(range:), " \
                   "does not support the ssh option #{key.inspect}. It supports: #{OPTIONS.join(', ')}")
           end
         end

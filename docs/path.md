@@ -493,7 +493,9 @@ away, and the object never has to fit on the local disk:
   transit.
 
 With the `range:` or `part_number:` option, which choose the bytes to read, the object is downloaded into a temp file
-before the block is called, see [When temp files are used](config#when-temp-files-are-used).
+before the block is called, see [When temp files are used](config#when-temp-files-are-used). To read a range of an
+object a block at a time instead, without a temp file, supply the range to `#read` or `#reader`, such as
+`path.reader(range: 1_000_000..)`, see [Reading a range of bytes](streams#reading-a-range-of-bytes).
 
 ### Writing an object {#s3-writing}
 
@@ -733,7 +735,8 @@ uploaded once the block completes, see [When temp files are used](config#when-te
 
 Every other operation, `#each_child`, `#children`, `#exist?`, `#size`, `#size?`, `#mtime`, `#file?`, `#directory?`,
 `#empty?`, `#delete` and `#delete_all`, and so `#move_to` from an SFTP path, which deletes it once it is copied, uses
-the `net-sftp` gem. With an ed25519 host key or identity key, they also need the `ed25519` gem, and the
+the `net-sftp` gem, as does reading a range of a file, such as `path.read(range: 0..1023)`, which reads only the bytes
+of the range, without a temp file, see [Reading a range of bytes](streams#reading-a-range-of-bytes). With an ed25519 host key or identity key, they also need the `ed25519` gem, and the
 `bcrypt_pbkdf` gem except on JRuby:
 
 ~~~ruby
@@ -913,6 +916,9 @@ answers `#url`, which is `#to_s`, `#username` and `#http_redirect_count`.
   that closes before the whole body has been received, or a body shorter than its `Content-Length`, raises
   `IOStreams::Errors::CommunicationsFailure`, tagged as `IOStreams::Errors::Unavailable`.
 * A zip file or a spreadsheet is copied into a temp file first, since it is read from a file.
+* A range read with `range:`, such as `path.read(range: 0..1023)`, is asked for with a `Range` header, as it is
+  stored, and a server that sends the whole file instead is read and discarded up to the range, see
+  [Reading a range of bytes](streams#reading-a-range-of-bytes).
 * A file that is neither compressed nor encrypted, such as `data.csv`, is compressed while it is sent, when the server
   can: the request accepts `gzip`, and IOStreams decompresses the response as the block reads it. A compressed or
   encrypted file, such as `data.csv.gz`, and a file read with `#raw`, are requested as they are stored, as is a file
