@@ -35,14 +35,15 @@ module IOStreams
       # suite derives the key of its frames, and a commitment to its data key, which its header holds. The plaintext
       # is sealed one frame at a time, as it is written, so that only one frame is held at a time.
       #
-      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and to
-      # `#flush`, which does not write the frame in progress, see `IOStreams::Encrypted::Writer::Frames#flush`.
+      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, to
+      # `#flush`, which does not write the frame in progress, see `IOStreams::Encrypted::Writer::Frames#flush`, and to
+      # `#close`, which writes the final frame at once, see `IOStreams::Encrypted::Writer::Frames#close`.
       #
-      # The output stream is not closed, since it belongs to the caller.
+      # The output stream is not closed, since it belongs to the caller, also when the block closes the stream.
       #
       # The final frame is written when the block returns, including when it leaves early, such as with `break`. It is
       # not written when the block raises, or its thread is killed, so that the output is not a complete message of the
-      # partial data, and every reader raises for it.
+      # partial data, and every reader raises for it, unless the block closed the stream first.
       #
       # Parameters
       #   keyring: [Symbol|String|Array<Symbol|String>|#wrap and #unwrap]
@@ -129,17 +130,18 @@ module IOStreams
         include Writable
 
         # Yields the frames of the body, written to the output stream, as an IO, and writes the final frame, which holds
-        # the rest of the plaintext, once the block returns, including when it leaves early, such as with `break`. The
-        # final frame is not written when the block raises, or its thread is killed, see `IOStreams::Utils.finish_or_abort`.
-        # Returns the result of the block.
+        # the rest of the plaintext, once the block returns, including when it leaves early, such as with `break`, unless
+        # the block closed the frames first, which wrote it, see #close. The final frame is not written when the block
+        # raises, or its thread is killed, see `IOStreams::Utils.finish_or_abort`. Returns the result of the block.
         #
-        # Only this method writes the final frame, rather than the block that it yields to, since the final frame ends
-        # the message: a final frame written before the end of the plaintext would leave the frames that follow it
-        # outside the message, which no reader then reads. Once the block ends, however it ends, the frames take no more
-        # plaintext, see #check_open.
+        # Only this method and #close write the final frame, since the final frame ends the message: a final frame
+        # written before the end of the plaintext would leave the frames that follow it outside the message, which no
+        # reader then reads. So once the final frame is written, and once the block ends, however it ends, the frames
+        # take no more plaintext, see #check_open.
         def self.write(output_stream, body)
           frames = new(output_stream, body)
-          Utils.finish_or_abort(finish: -> { frames.__send__(:finish) }, abort: -> { frames.__send__(:abandon) }) do
+          finish = -> { frames.__send__(:finish) unless frames.closed? }
+          Utils.finish_or_abort(finish: finish, abort: -> { frames.__send__(:abandon) }) do
             yield frames
           end
         end
@@ -151,17 +153,18 @@ module IOStreams
           @body          = body
           @frame_length  = body.frame_length
           @buffer        = String.new(encoding: Encoding::BINARY)
+          @closed        = false
         end
 
-        # Like `IO#write`, see `IOStreams::Writable#write`. Raises IOError once the block of .write has ended, even for no
-        # objects, as `IO#write` does once the IO is closed.
+        # Like `IO#write`, see `IOStreams::Writable#write`. Raises IOError once the frames are closed, or the block of .write
+        # has ended, even for no objects, as `IO#write` does once the IO is closed.
         def write(*objects)
           check_open
           super
         end
 
         # Returns self, as `IO#flush` returns the IO, once the output stream is flushed, when it has `#flush`, as a File
-        # does, while the stream of a zip entry does not. Takes no arguments, as `IO#flush`.
+        # does, while the stream of a format that an application registers may not. Takes no arguments, as `IO#flush`.
         #
         # It does not write the frame in progress, so the plaintext written since the last frame that was written, up to
         # the frame length, is not in the output after a flush: it is written once more plaintext follows it, or as the
@@ -169,11 +172,34 @@ module IOStreams
         # since a frame records no length of its own, and only the final frame, which ends the message, may hold less,
         # see `IOStreams::Encrypted::Body`.
         #
-        # Raises IOError once the block of .write has ended, as `IO#flush` does once the IO is closed.
+        # Raises IOError once the frames are closed, or the block of .write has ended, as `IO#flush` does once the IO is
+        # closed.
         def flush
           check_open
-          @output_stream.flush if @output_stream.respond_to?(:flush)
+          flush_output
           self
+        end
+
+        # Like `IO#close`: writes the final frame, which holds the rest of the plaintext, at once, so that the output
+        # holds a complete message of what was written, even when the block then raises, and flushes the output stream,
+        # when it has `#flush`, as `IO#close` flushes what it holds, after which nothing more can be written, see
+        # #check_open. Returns nil, as `IO#close` does, and does nothing once the frames are closed. .write writes the
+        # final frame itself once the block returns, so the block need not close the frames.
+        #
+        # Leaves the output stream open, since it belongs to the caller.
+        def close
+          return if closed?
+
+          finish
+          @closed = true
+          flush_output
+          nil
+        end
+
+        # Returns [true|false] whether the frames take no more plaintext: once the final frame is written, see #close, or
+        # the block of .write has ended.
+        def closed?
+          @buffer.nil?
         end
 
         private
@@ -190,14 +216,19 @@ module IOStreams
           @buffer = nil
         end
 
-        # Raises IOError once the block of .write has ended, which leaves no buffer, see #finish and #abandon, as an IO
-        # raises once it is closed, since plaintext written then would be lost, or be written after the end of the
-        # message, or to an output that was discarded.
+        # Raises IOError once the frames are closed, or the block of .write has ended, which leaves no buffer, see #finish
+        # and #abandon, as an IO raises once it is closed, since plaintext written then would be lost, or be written after
+        # the end of the message, or to an output that was discarded.
         def check_open
-          return if @buffer
+          return unless closed?
+          raise(IOError, "closed stream") if @closed
 
           raise(IOError, "The stream of the .encrypted writer is finished, since its block has ended: write to it only " \
                          "within the block")
+        end
+
+        def flush_output
+          @output_stream.flush if @output_stream.respond_to?(:flush)
         end
 
         # Returns [Integer] the number of bytes of plaintext written.

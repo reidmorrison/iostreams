@@ -78,15 +78,33 @@ module IOStreams
               Java::ComGithubLubenZstd::ZstdOutputStreamNoFinalizer.new(stream, level)
             end
           @zstd.set_checksum(true)
+          @finished = false
         end
 
         def write(data)
           @zstd.write(data.to_java_bytes)
         end
 
-        # Writes the end of the zstd frame, without closing the output stream, which belongs to the caller.
+        # Writes what zstd holds of the data written so far to the output stream, ending the block in progress, unless
+        # the frame is finished, see #finish, and flushes the output stream, when it has `#flush`, which zstd-jni does
+        # not, since the Java stream that it writes to leaves it be, see OutputStream, and does not before anything is
+        # written. zstd writes nothing before anything is written, or when nothing was written since the last flush.
+        def flush
+          @zstd.flush unless @finished
+          @output.flush
+        end
+
+        # Writes the end of the zstd frame, once, without closing the output stream, which belongs to the caller.
         def finish
+          return if @finished
+
           @zstd.close
+          @finished = true
+        end
+
+        # Returns [true|false] whether the end of the zstd frame is written, see #finish.
+        def finished?
+          @finished
         end
 
         # Frees the native compression context, discarding the data not yet written when writing did not finish,

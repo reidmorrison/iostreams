@@ -406,6 +406,46 @@ converts text, such as `File.open(name, "r:Windows-1252:UTF-8")`: what it reads 
 reads, and its `read(length)` and `#readpartial` return whole characters, up to `length` bytes of them, rather than
 bytes. See [Character encoding](streams#character-encoding).
 
+### Flushing and closing
+
+When writing, the stream also responds to `#flush` and `#close`, as an IO does, whichever compression or encryption
+the file uses, so code that flushes on a timer, or after each batch, keeps working when the file name changes.
+
+`io.flush` hands on what the stream can of what was written so far to the stream below it, compressed or encrypted,
+such as the file of the path, and flushes that stream, so that a slow upload or a reader at the other end of a pipe
+receives it. It can be called at any time, before anything is written, and again with nothing new to flush, and returns
+the stream, as `IO#flush` returns the IO, so writes can follow it, such as `io.flush.puts("x")`. A flush ends the
+block of compressed data in progress, so flushing often, such as after every line, compresses less well.
+
+`io.close` within the block ends the data at once, such as with the trailer of a gzip file, so what was written so far
+is a complete file, even if the block then raises, and flushes it to the stream below, as `IO#close` flushes what it
+holds. It never closes the stream below, nor an IO that you supply, which belong to you. It returns nil, as
+`IO#close` does, and does nothing once the stream is closed. A write after it raises, as it does to a closed IO.
+`io.closed?` says whether the stream is closed. The block need not close the stream, since each stream ends its data
+once the block returns:
+
+~~~ruby
+IOStreams.path("people.csv.zst").writer do |io|
+  io.puts("name,login")
+  io.puts("Jack Jones,jjones")
+  io.flush
+  io.puts("Jill Smith,jsmith")
+end
+~~~
+
+What each stream can hand on when it flushes, and what a write raises once it is closed:
+
+| Extension | `#flush` hands on | A write after `#close` raises |
+|-----------|-------------------|-------------------------------|
+| `.gz`, `.gzip` | Everything written so far, with zlib's sync flush | `Zlib::GzipFile::Error`, or `IOError` on JRuby |
+| `.bz2` | Everything written so far, ending the bzip2 block in progress early, which holds up to 900k | `IOError` |
+| `.zst` | Everything written so far, ending the zstd block in progress | `IOError` |
+| `.zip` | What zlib has compressed so far, which it writes a block at a time, so the data written since its last block, which can be a few hundred KiB of text, is handed on once more data follows it, or the zip file is ended, since `zip_kit` gives no way to write it sooner. On JRuby, whose zlib writes nothing until it is flushed or finished, nothing is handed on until the zip file is ended | `RuntimeError`, as the writer of `zip_kit` raises |
+| `.xlsx`, `.xlsm` | The rows of the CSV records written so far, as far as zlib has compressed them, as for `.zip`, while a record that is not complete is held until the rest of it is written. A workbook can only be read once it is complete | `IOError` |
+| `.encrypted` | The frames written so far, but not the frame in progress, since every frame but the last holds the whole frame length: the data written since the last frame, up to the frame length, is handed on once more data follows it, or the stream is closed | `IOError` |
+| `.pgp`, `.gpg` | Nothing more: what gpg writes as it encrypts is handed on whenever gpg is not ready for more data | The stream has no `#close`: gpg's input ends once the block returns |
+| `.enc` | With symmetric-encryption 5, its own stream, see its documentation. With version 4, like `.gz` when it compresses, which it does by default | With version 4, as `.gz` when it compresses, otherwise `IOError` |
+
 ### When writing fails
 
 How a write ends decides whether the stream ends its data, such as the trailer of a gzip file, the last block of a

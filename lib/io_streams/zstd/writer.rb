@@ -30,13 +30,15 @@ module IOStreams
       #     or a negative level for even faster compression.
       #     Default: 3
       #
-      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`.
+      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and to
+      # `#flush` and `#close`, see Compressor.
       #
-      # The output stream is not closed, since it belongs to the caller.
+      # The output stream is not closed, since it belongs to the caller, also when the block closes the stream.
       #
       # The end of the zstd frame is written when the block returns, including when it leaves early, such as with
       # `break`. It is not written when the block raises, or its thread is killed, so that the output does not look like
-      # a complete file of the partial data.
+      # a complete file of the partial data, unless the block closed the stream first, which writes it at once, see
+      # `Compressor#close`.
       def self.stream(output_stream, level: nil)
         check(level: level)
 
@@ -46,7 +48,8 @@ module IOStreams
         end
       end
 
-      # Writes data to an encoder of the zstd library, as an IO, see `IOStreams::Writable`.
+      # Writes data to an encoder of the zstd library, as an IO, see `IOStreams::Writable`, which `#flush` and `#close`
+      # as an IO does.
       class Compressor
         include Writable
 
@@ -54,7 +57,53 @@ module IOStreams
           @encoder = encoder
         end
 
+        # Like `IO#flush`: writes what was written so far to the output stream, compressed, ending the block of zstd in
+        # progress, which a reader then decompresses, and flushes the output stream, when it has `#flush`, as a File
+        # does, while the stream of a format that an application registers may not. Can be called at any time, including
+        # before anything is written, and again with nothing new to flush, which writes nothing. Returns self, as
+        # `IO#flush` returns the IO.
+        #
+        # Each flush ends a block of zstd, so flushing often, such as after each line, compresses less well.
+        #
+        # Raises IOError once the stream is closed, as `IO#flush` does.
+        def flush
+          check_open
+          @encoder.flush
+          self
+        end
+
+        # Like `IO#close`: ends the zstd frame at once, so that the output holds a complete file of what was written,
+        # even when the block then raises, and flushes the output stream, as `IO#close` flushes what it holds, after
+        # which nothing more can be written. Returns nil, as `IO#close` does, and does nothing once the stream is closed.
+        # The writer ends the frame itself once the block returns, so the block need not close the stream.
+        #
+        # Leaves the output stream open, since it belongs to the caller.
+        def close
+          return if closed?
+
+          @encoder.finish
+          @encoder.flush
+          nil
+        end
+
+        # Returns [true|false] whether the stream is closed, see #close.
+        def closed?
+          @encoder.finished?
+        end
+
+        # Like `IO#write`, see `IOStreams::Writable#write`. Raises IOError once the stream is closed, even for no objects,
+        # as `IO#write` does.
+        def write(*objects)
+          check_open
+          super
+        end
+
         private
+
+        # Raises IOError once the stream is closed, as an IO does.
+        def check_open
+          raise(IOError, "closed stream") if closed?
+        end
 
         # Returns [Integer] the number of bytes written, before compression.
         def write_data(data)

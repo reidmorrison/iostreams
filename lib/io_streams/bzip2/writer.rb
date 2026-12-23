@@ -47,11 +47,12 @@ module IOStreams
       #     Default: 0
       #
       # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and its
-      # `#flush` flushes the output stream too, see Stream.
+      # `#flush` and `#close` flush the output stream too, see Stream.
       #
       # The end of the bzip2 data is written when the block returns, including when it leaves early, such as with
       # `break`. It is not written when the block raises, or its thread is killed, so that the output does not look like
-      # a complete file of the partial data, see `IOStreams::AbortableOutput`.
+      # a complete file of the partial data, see `IOStreams::AbortableOutput`, unless the block closed the stream first,
+      # which writes it at once, see `Stream#close`.
       def self.stream(output_stream, autoclose: false, block_size: nil, work_factor: nil)
         check(autoclose: autoclose, block_size: block_size, work_factor: work_factor)
 
@@ -67,7 +68,8 @@ module IOStreams
       end
 
       # The stream that the writer yields: the `Bzip2::FFI::Writer`, with the methods of an IO that write, see
-      # `IOStreams::Writable::Adapter`, whose `#flush` flushes the output stream too, as `IO#flush` flushes the IO.
+      # `IOStreams::Writable::Adapter`, whose `#flush` and `#close` flush the output stream too, as `IO#flush` flushes
+      # the IO, and `IO#close` flushes what it holds.
       class Stream < Writable::Adapter
         # Parameters
         #   bzip2_writer: [Bzip2::FFI::Writer]
@@ -88,6 +90,24 @@ module IOStreams
           __getobj__.flush
           @output.flush
           self
+        end
+
+        # Like `Bzip2::FFI::Writer#close`: ends the bzip2 data at once, so that the output holds a complete file of what
+        # was written, even when the block then raises, after which nothing more can be written, and a write raises
+        # IOError, as the gem's does. And flushes the output stream, as `IO#close` flushes what it holds, which the gem
+        # does not, so that what was written could stay in the buffer of a File, unless the gem closed it, with
+        # `autoclose: true`, which flushes it. Returns nil, as `IO#close` does, and does nothing once the stream is
+        # closed, as `IO#close` does, rather than raise IOError, as the gem does. The writer ends the bzip2 data itself
+        # once the block returns, so the block need not close the stream.
+        def close
+          bzip2_writer = __getobj__
+          return if bzip2_writer.closed?
+
+          # The gem answers once it is open only.
+          closes_output = bzip2_writer.autoclose?
+          bzip2_writer.close
+          @output.flush unless closes_output
+          nil
         end
       end
     end

@@ -53,14 +53,30 @@ module IOStreams
         @workbook_type  = macro_enabled ? MACRO_ENABLED_WORKBOOK : WORKBOOK
         @shared_strings = SharedStringTable.new if use_shared_strings
         @styles         = CellStyles.new
+        @output_stream  = output_stream
         @zip            = ZipKit::Streamer.new(output_stream)
         @part           = @zip.write_deflated_file(WORKSHEET_PART)
         @worksheet      = WorksheetWriter.new(@part, styles: @styles, shared_strings: @shared_strings,
                                                      date_system: DATE_SYSTEM)
       end
 
-      # Ends the worksheet, writes the other parts, and ends the zip file, without closing the output stream.
+      # Hands the XML of the rows written so far to the part of the worksheet, see `IOStreams::Xlsx::WorksheetWriter#flush`,
+      # which `zip_kit` deflates, writing it a block at a time, as it writes a zip file, see
+      # `IOStreams::Zip::Writer::Stream#flush`, and flushes the output stream, when it has `#flush`. Once the workbook is
+      # closed, only flushes the output stream.
+      def flush
+        if @part
+          @worksheet.flush
+          @part.flush if @part.respond_to?(:flush)
+        end
+        @output_stream.flush if @output_stream.respond_to?(:flush)
+      end
+
+      # Ends the worksheet, writes the other parts, and ends the zip file, without closing the output stream. Does
+      # nothing once the workbook is closed.
       def close
+        return if @part.nil?
+
         @worksheet.close
         @part.close
         @part = nil

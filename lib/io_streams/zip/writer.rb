@@ -94,11 +94,15 @@ module IOStreams
       #     name. A binary name is read as UTF-8.
       #     Default: The file name without the `.zip` extension, otherwise "file"
       #
-      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`.
+      # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and to
+      # `#flush` and `#close`, see Stream.
+      #
+      # The output stream is not closed, since it belongs to the caller, also when the block closes the stream.
       #
       # The zip file is ended when the block returns, including when it leaves early, such as with `break`, so that
       # what was written is a complete zip file. It is not ended when the block raises, or its thread is killed, so
-      # that the output is not a zip file that can be read.
+      # that the output is not a zip file that can be read, unless the block closed the stream first, which ends it at
+      # once, see `Stream#close`.
       #
       # Note:
       #   This writer uses `zip_kit` rather than `rubyzip` on purpose. `rubyzip`'s
@@ -110,17 +114,92 @@ module IOStreams
       #   data descriptors instead, so we can write straight to the output stream and
       #   avoid the temp file round-trip.
       def self.stream(output_stream, entry_file_name: nil)
-        name = written_entry_name(entry_file_name)
-        zip  = ZipKit::Streamer.new(output_stream)
-        io   = zip.write_deflated_file(name)
+        name   = written_entry_name(entry_file_name)
+        zip    = ZipKit::Streamer.new(output_stream)
+        io     = zip.write_deflated_file(name)
+        stream = Stream.new(io, zip, output_stream)
         # ZipKit's block forms end the file, and the zip file, after their block without an `ensure`, so that leaving
         # the block early would leave the zip file without its central directory.
-        finish = lambda do
-          io.close
-          zip.close
+        Utils.finish_or_abort(finish: -> { stream.__send__(:finish) }, abort: -> { io.release_resources_on_failure! }) do
+          yield(stream)
         end
-        Utils.finish_or_abort(finish: finish, abort: -> { io.release_resources_on_failure! }) do
-          yield(Writable::Adapter.new(io))
+      end
+
+      # The stream that the writer yields: the writer of the file within the zip file, of `zip_kit`, with the methods of
+      # an IO that write, see `IOStreams::Writable::Adapter`, whose `#flush` and `#close` flush the output stream, as
+      # `IO#flush` flushes the IO, and `IO#close` flushes what it holds, and whose `#close` ends the zip file too, see
+      # #close. Every other method is the gem's writer's own, as before IOStreams supplied these.
+      class Stream < Writable::Adapter
+        # Parameters
+        #   entry_writer: [ZipKit::Streamer::Writable]
+        #     The writer of the file within the zip file, which deflates the data written.
+        #
+        #   zip: [ZipKit::Streamer]
+        #     The zip file, which the writer of the file within it writes to.
+        #
+        #   output: [IO]
+        #     The output stream that the zip file is written to, which is flushed only when it has `#flush`.
+        def initialize(entry_writer, zip, output)
+          super(entry_writer)
+          @zip    = zip
+          @output = output
+          @closed = false
+        end
+
+        # Like `IO#flush`: flushes the output stream, when it has `#flush`, as a File does, while the stream of a format
+        # that an application registers may not, which then holds the data that zlib's deflater has written so far, and
+        # passes the flush on to the gem's writer first, when it has `#flush`, which `zip_kit` does not, up to version
+        # 6.5.0 at least. Can be called at any time, including before anything is written. Returns self, as `IO#flush`
+        # returns the IO.
+        #
+        # zlib's deflater writes the data compressed a block at a time, so that the data written since its last block,
+        # which can be a few hundred KiB of text, is not in the output after a flush: it is written once more data
+        # follows it, or when the zip file is ended. On JRuby, whose `Zlib::Deflate#deflate` returns nothing until the
+        # deflater is flushed or finished, none of it is written until the zip file is ended. `zip_kit` gives no way to
+        # write it sooner, which would take the deflater's own flush, as the `.gz` stream flushes.
+        #
+        # Raises IOError once the stream is closed, as `IO#flush` does.
+        def flush
+          raise(IOError, "closed stream") if closed?
+
+          entry_writer = __getobj__
+          entry_writer.flush if entry_writer.respond_to?(:flush)
+          @output.flush if @output.respond_to?(:flush)
+          self
+        end
+
+        # Like `IO#close`: ends the file within the zip file, and the zip file, at once, writing its central directory,
+        # so that the output holds a complete zip file of what was written, even when the block then raises, and flushes
+        # the output stream, when it has `#flush`, as `IO#close` flushes what it holds, after which nothing more can be
+        # written, and a write raises the gem's RuntimeError, as it did once the gem's writer was closed. Returns nil, as
+        # `IO#close` does, and does nothing once the stream is closed. The writer ends the zip file itself once the
+        # block returns, so the block need not close the stream.
+        #
+        # Unlike the gem's `#close`, which the stream passed `#close` on to, also ends the zip file, which was otherwise
+        # ended only once the block returned, so not when it then raised.
+        def close
+          return if closed?
+
+          finish
+          @output.flush if @output.respond_to?(:flush)
+          nil
+        end
+
+        # Returns [true|false] whether the stream is closed, see #close.
+        def closed?
+          @closed
+        end
+
+        private
+
+        # Ends the file within the zip file, and the zip file, without flushing the output stream, unless the stream is
+        # closed, which ended them, see #close.
+        def finish
+          return if closed?
+
+          __getobj__.close
+          @zip.close
+          @closed = true
         end
       end
     end

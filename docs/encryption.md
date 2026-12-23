@@ -69,7 +69,8 @@ The file is encrypted as it is written, a frame of 64 KiB at a time, so a file o
 without holding it in memory, and its plaintext is never written to the store. Every frame but the last holds exactly
 its frame length of data, 64 KiB by default, so `io.flush` within the block flushes the frames written so far to the
 file, but the data written since the last of them, up to the frame length, is not in the file until more data follows
-it, or the block ends.
+it, or the block ends. `io.close` within the block writes the final frame at once, so the file is complete, see
+[Flushing and closing](extensions#flushing-and-closing).
 
 ## Choosing encryption
 

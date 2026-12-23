@@ -57,6 +57,83 @@ class ZipWriterTest < Minitest::Test
       end
     end
 
+    # test/stream_io_test.rb checks that the stream flushes before anything is written, twice in a row, and within a
+    # stream without #flush, and that #close ends the data at once, for every stream.
+    describe "the stream supplied to a writer block" do
+      # An output stream that counts its flushes, and records what was written when it was last flushed.
+      let :output do
+        Class.new(StringIO) do
+          attr_reader :flushes, :flushed
+
+          def flush
+            @flushes = (@flushes || 0) + 1
+            @flushed = string.dup
+            self
+          end
+        end.new(+"".b)
+      end
+
+      describe "#flush" do
+        # zlib's deflater holds the data written since its last block, which a flush does not write, since zip_kit
+        # gives no way to. On JRuby it holds all of it until the zip file is ended, since JRuby's `Zlib::Deflate#deflate`
+        # returns nothing until it is flushed or finished.
+        it "flushes the output stream each time, which holds what zlib's deflater has written" do
+          # Data that does not compress, of which the deflater writes all but its last block.
+          data = Random.new(1).bytes(200_000)
+          IOStreams::Zip::Writer.stream(output) do |io|
+            assert_same io, io.flush
+            io.write(data)
+
+            assert_same io, io.flush
+            assert_equal output.string, output.flushed
+            assert_operator output.string.bytesize, :>, 150_000 unless defined?(JRuby)
+            io.flush
+          end
+
+          assert_equal 3, output.flushes
+          assert_equal data, IOStreams::Zip::Reader.stream(StringIO.new(output.string), &:read).b
+        end
+
+        it "raises IOError once the stream is closed, as IO#flush does" do
+          IOStreams::Zip::Writer.stream(output) do |io|
+            io.close
+            error = assert_raises(IOError) { io.flush }
+
+            assert_equal "closed stream", error.message
+          end
+        end
+      end
+
+      describe "#close" do
+        it "ends the zip file at once, flushing it to the output stream, which it leaves open" do
+          IOStreams::Zip::Writer.stream(output, entry_file_name: "people.csv") do |io|
+            io.write("id,name\n")
+
+            assert_nil io.close
+            assert_predicate io, :closed?
+            assert_equal output.string, output.flushed
+            assert_equal ["people.csv"], entry_names(output.string)
+            assert_nil io.close
+            # The gem's, which IOStreams 3.0 raised once the gem's writer was closed.
+            error = assert_raises(RuntimeError) { io.write("1,Jack\n") }
+
+            assert_equal "Trying to write to a closed Writable", error.message
+          end
+
+          refute_predicate output, :closed?
+          # Nothing more is written once the block returns, such as a second central directory.
+          assert_equal output.flushed, output.string
+          assert_equal "id,name\n", IOStreams::Zip::Reader.stream(StringIO.new(output.string), &:read)
+        end
+
+        it "writes an empty file before anything is written" do
+          IOStreams::Zip::Writer.stream(output, &:close)
+
+          assert_equal "", IOStreams::Zip::Reader.stream(StringIO.new(output.string), &:read)
+        end
+      end
+    end
+
     describe "the name of the entry" do
       it "is the name of the path written" do
         IOStreams.path(dir, "example.csv.zip").write("a,b\n")

@@ -12,10 +12,15 @@ class StreamIOTest < Minitest::Test
     gpg: [{recipient: "receiver@example.org"}, {passphrase: "receiver_passphrase"}]
   }.freeze
 
-  # The streams whose writer yields a stream without `#flush`: zip, whose stream passes `#flush` on to the writer of its
-  # gem, which has none, and zst and xlsx, whose writers in IOStreams define none. The test of `#flush` requires it of
-  # every other stream, and allows it for these, since a release of the gem of zip could add one.
-  WITHOUT_FLUSH = %i[xlsm xlsx zip zst].freeze
+  # The streams whose writer yields a stream without `#close`: that of PGP, which writes to gpg, whose input ends once
+  # the block returns. The test of `#close` requires it of every other stream.
+  WITHOUT_CLOSE = %i[gpg pgp].freeze
+
+  # The exception that each stream raises for a write once it is closed, where it is not IOError, as an IO raises:
+  # that of the gem whose writer the stream is, or passed the write on to, before IOStreams gave it `#close`, such as
+  # `Zlib::GzipWriter`, which also compresses `.enc` by default, and raises IOError on JRuby.
+  GZIP_CLOSED_ERROR   = defined?(JRuby) ? IOError : Zlib::GzipFile::Error
+  CLOSED_WRITE_ERRORS = {gz: GZIP_CLOSED_ERROR, gzip: GZIP_CLOSED_ERROR, enc: GZIP_CLOSED_ERROR, zip: RuntimeError}.freeze
 
   # A format that an application registers, whose reader yields a stream that responds only to
   # `#read(length = nil, outbuf = nil)`, and whose writer yields one that responds only to `#write`, which is all that
@@ -366,9 +371,7 @@ class StreamIOTest < Minitest::Test
           path = path.option(name, **writer_options) unless writer_options.empty?
           path.writer do |io|
             io.puts("id,name")
-            # Not every stream has `#flush`, such as that of zip, whose gem's writer has none.
-            assert_respond_to io, :flush unless WITHOUT_FLUSH.include?(name)
-            flushed = io.respond_to?(:flush) ? io.flush : io
+            flushed = io.flush
 
             assert_same io, flushed
             flushed.puts("1,Jack")
@@ -381,41 +384,61 @@ class StreamIOTest < Minitest::Test
         end
       end
 
+      # Writes the file named, flushing or closing as the block asks, and then reads it back.
+      flush_and_read = lambda do |dir, file_name, &block|
+        path = IOStreams.path(dir, file_name)
+        path = path.option(name, **writer_options) unless writer_options.empty?
+        path.writer(&block)
+
+        path = IOStreams.path(dir, file_name)
+        path = path.option(name, **reader_options) unless reader_options.empty?
+        path.read
+      end
+
       # As an IO is flushed whenever its `#flush` is called, so that code that flushes on a timer, or after each batch,
       # writes a file that reads back. On MRI the gzip stream, and the `.enc` stream, which compresses with it by default,
       # wrote a file that could not be read when flushed before the first write, and raised `Zlib::BufError` for a flush
-      # with nothing new to flush, and the `.enc` stream raised `NoMethodError` within a stream without `#flush`.
-      unless WITHOUT_FLUSH.include?(name)
-        # Writes the file named, flushing as the block asks, and then reads it back.
-        flush_and_read = lambda do |dir, file_name, &block|
-          path = IOStreams.path(dir, file_name)
-          path = path.option(name, **writer_options) unless writer_options.empty?
-          path.writer(&block)
-
-          path = IOStreams.path(dir, file_name)
-          path = path.option(name, **reader_options) unless reader_options.empty?
-          path.read
-        end
-
-        it "flushes before anything is written, for the #{name.inspect} stream" do
-          Dir.mktmpdir do |dir|
-            result = flush_and_read.call(dir, "people.#{name}") do |io|
-              io.flush
-              io.puts("id,name")
-              io.puts("1,Jack")
-            end
-
-            assert_equal "id,name\n1,Jack\n", result
+      # with nothing new to flush, and the `.enc` stream raised `NoMethodError` within a stream without `#flush`. The
+      # streams of zip, `.zst` and `.xlsx` had no `#flush`.
+      it "flushes before anything is written, for the #{name.inspect} stream" do
+        Dir.mktmpdir do |dir|
+          result = flush_and_read.call(dir, "people.#{name}") do |io|
+            io.flush
+            io.puts("id,name")
+            io.puts("1,Jack")
           end
-        end
 
-        it "flushes twice in a row, before anything is written and after, for the #{name.inspect} stream" do
-          Dir.mktmpdir do |dir|
-            result = flush_and_read.call(dir, "people.#{name}") do |io|
-              io.flush
+          assert_equal "id,name\n1,Jack\n", result
+        end
+      end
+
+      it "flushes twice in a row, before anything is written and after, for the #{name.inspect} stream" do
+        Dir.mktmpdir do |dir|
+          result = flush_and_read.call(dir, "people.#{name}") do |io|
+            io.flush
+            io.flush
+            io.puts("id,name")
+            io.flush
+
+            assert_same io, io.flush
+            io.puts("1,Jack")
+            io.flush
+            io.flush
+            io.puts("2,Jill")
+          end
+
+          assert_equal "id,name\n1,Jack\n2,Jill\n", result
+        end
+      end
+
+      # The stream of a format that an application registers need only have `#write`, see BareFormat.
+      it "flushes within a stream that has no #flush, such as that of a format of the application, for the " \
+         "#{name.inspect} stream" do
+        Dir.mktmpdir do |dir|
+          with_bare_format do
+            result = flush_and_read.call(dir, "people.#{name}.bare") do |io|
               io.flush
               io.puts("id,name")
-              io.flush
 
               assert_same io, io.flush
               io.puts("1,Jack")
@@ -424,17 +447,66 @@ class StreamIOTest < Minitest::Test
             assert_equal "id,name\n1,Jack\n", result
           end
         end
+      end
 
-        it "flushes within a stream that has no #flush, such as that of a zip entry, for the #{name.inspect} stream" do
+      # As `IO#close` ends what was written, and flushes it, so that the file is complete while the block goes on, as a
+      # gzip stream is, which `Zlib::GzipWriter#close` ends.
+      unless WITHOUT_CLOSE.include?(name)
+        it "ends the data at once with #close, leaving a complete file, for the #{name.inspect} stream" do
           Dir.mktmpdir do |dir|
-            result = flush_and_read.call(dir, "people.#{name}.zip") do |io|
+            file_name = File.join(dir, "people.#{name}")
+            path      = IOStreams.path(file_name)
+            path      = path.option(name, **reader_options) unless reader_options.empty?
+            # Without a line break at its end, which the stream holds until the data ends. A spreadsheet holds the rows
+            # of the CSV text written to it, which read back as lines.
+            expected = format == IOStreams::Xlsx ? "id,name\n1,Jack\n" : "id,name\n1,Jack"
+            result   = flush_and_read.call(dir, "people.#{name}") do |io|
               io.puts("id,name")
+              io.write("1,Jack")
+              closed = io.close
 
-              assert_same io, io.flush
-              io.puts("1,Jack")
+              # symmetric-encryption 5 writes `.enc` itself, with a stream of its own, see
+              # `IOStreams::SymmetricEncryption.writer_class`, whose `#close` returns the gem's writer, and does not
+              # flush the file below.
+              unless name == :enc && ::SymmetricEncryption.const_defined?(:IOStreams, false)
+                assert_nil closed
+                # Flushed to the file, which is complete without the end that the writer writes once the block returns.
+                assert_equal expected, path.read
+              end
+
+              assert_predicate io, :closed?
+              io.close
+              assert_raises(CLOSED_WRITE_ERRORS.fetch(name, IOError)) { io.write("2,Jill\n") }
             end
 
-            assert_equal "id,name\n1,Jack\n", result
+            assert_equal expected, result
+          end
+        end
+
+        it "keeps what #close ended when the block then raises, for the #{name.inspect} stream" do
+          output = StringIO.new(+"".b)
+          assert_raises(ArgumentError) do
+            IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+              io.puts("id,name")
+              io.close
+              raise(ArgumentError, "The source failed")
+            end
+          end
+
+          assert_equal "id,name\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
+        end
+
+        it "closes within a stream that has no #flush, such as that of a format of the application, for the " \
+           "#{name.inspect} stream" do
+          Dir.mktmpdir do |dir|
+            with_bare_format do
+              result = flush_and_read.call(dir, "people.#{name}.bare") do |io|
+                io.puts("id,name")
+                io.close
+              end
+
+              assert_equal "id,name\n", result
+            end
           end
         end
       end
@@ -587,17 +659,20 @@ class StreamIOTest < Minitest::Test
     end
 
     # `SymmetricEncryption::Writer#flush` calls the `#flush` of the stream below it without asking whether it has one.
-    it "flushes an uncompressed :enc stream within a stream that has no #flush, such as that of a zip entry" do
+    it "flushes an uncompressed :enc stream within a stream that has no #flush, such as that of a format of the " \
+       "application" do
       Dir.mktmpdir do |dir|
-        path = IOStreams.path(dir, "people.csv.enc.zip")
-        path.option(:enc, compress: false).writer do |io|
-          io.puts("id,name")
+        with_bare_format do
+          path = IOStreams.path(dir, "people.csv.enc.bare")
+          path.option(:enc, compress: false).writer do |io|
+            io.puts("id,name")
 
-          assert_same io, io.flush
-          io.puts("1,Jack")
+            assert_same io, io.flush
+            io.puts("1,Jack")
+          end
+
+          assert_equal "id,name\n1,Jack\n", path.read
         end
-
-        assert_equal "id,name\n1,Jack\n", path.read
       end
     end
   end
