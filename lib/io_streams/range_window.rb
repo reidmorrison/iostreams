@@ -22,13 +22,13 @@ module IOStreams
     #     Supplies the bytes, from the first of those to discard.
     #
     #   skip: [Integer]
-    #     The number of bytes to read and discard before the range.
+    #     The number of bytes to read and discard before the range, none of which are read for a range of no bytes.
     #
     #   length: [Integer|nil]
     #     The number of bytes of the range, or nil to read to the end of the input.
     def initialize(input, skip: 0, length: nil, block_size: BLOCK_SIZE)
       @input      = input
-      @skip       = skip
+      @skip       = length&.zero? ? 0 : skip
       @remaining  = length
       @block_size = block_size
       @consumed   = 0

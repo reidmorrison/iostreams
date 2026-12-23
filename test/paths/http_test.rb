@@ -719,6 +719,40 @@ module Paths
 
             assert_equal "456", IOStreams.path("#{@server.base_url}/file.bin").read(range: 4..6)
           end
+
+          it "raises when the server sends a range that ends before the one requested, or the file, does" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "01234", headers: {"Content-Range" => "bytes 0-4/20"})
+            end
+            path = IOStreams.path("#{@server.base_url}/file.bin")
+
+            error = assert_raises(IOStreams::Errors::CommunicationsFailure) { path.read(range: 0..9) }
+            assert_includes error.message, "The server sent the bytes to 4, rather than to 9"
+
+            error = assert_raises(IOStreams::Errors::CommunicationsFailure) { path.read(range: 2..) }
+            assert_includes error.message, "The server sent the bytes to 4, rather than to 19, of the bytes 2.. of a " \
+                                           "file of 20 bytes that were requested"
+          end
+
+          it "reads a range that ends where the server's range and the file end" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "01234", headers: {"Content-Range" => "bytes 0-4/5"})
+            end
+            path = IOStreams.path("#{@server.base_url}/file.bin")
+
+            assert_equal "234", path.read(range: 2..9)
+            assert_equal "1234", path.read(range: 1..)
+          end
+
+          it "reads every byte that the server sends of a range, when it does not say the size of the file" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "01234", headers: {"Content-Range" => "bytes 0-4/*"})
+            end
+            path = IOStreams.path("#{@server.base_url}/file.bin")
+
+            assert_equal "234", path.read(range: 2..)
+            assert_equal "234", path.read(range: 2..9)
+          end
         end
 
         it "raises when the server returns 404 Not Found" do

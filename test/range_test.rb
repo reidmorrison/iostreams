@@ -207,6 +207,18 @@ class RangeTest < Minitest::Test
     ensure
       reader&.close
     end
+
+    it "reads none of an IO that cannot seek for a range of no bytes" do
+      reader, writer = IO.pipe
+      writer.write("0123456789")
+      writer.close
+      ranges = IOStreams::IORanges.new(reader)
+
+      assert_equal "", ranges.read(IOStreams::ByteRange.new(8, 8))
+      assert_equal "23", ranges.read(IOStreams::ByteRange.new(2, 4))
+    ensure
+      reader&.close
+    end
   end
 
   describe IOStreams::ByteRange do

@@ -736,8 +736,8 @@ uploaded once the block completes, see [When temp files are used](config#when-te
 Every other operation, `#each_child`, `#children`, `#exist?`, `#size`, `#size?`, `#mtime`, `#file?`, `#directory?`,
 `#empty?`, `#delete` and `#delete_all`, and so `#move_to` from an SFTP path, which deletes it once it is copied, uses
 the `net-sftp` gem, as does reading a range of a file, such as `path.read(range: 0..1023)`, which reads only the bytes
-of the range, without a temp file, see [Reading a range of bytes](streams#reading-a-range-of-bytes). With an ed25519 host key or identity key, they also need the `ed25519` gem, and the
-`bcrypt_pbkdf` gem except on JRuby:
+of the range, without a temp file, see [Reading a range of bytes](streams#reading-a-range-of-bytes). With an ed25519
+host key or identity key, they also need the `ed25519` gem, and the `bcrypt_pbkdf` gem except on JRuby:
 
 ~~~ruby
 gem "net-sftp"
