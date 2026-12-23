@@ -73,13 +73,15 @@ class XlsxReaderTest < Minitest::Test
 
       it "raises Corrupt for a part that is larger than the spreadsheet records for it" do
         require "zip"
-        # The size of the first part, one byte less: in its local header, which starts the spreadsheet, 22 bytes into
-        # it, and in its header in the central directory, 24 bytes into it, at the offset that the end record holds 16
-        # bytes into it.
+        # The size of the first part, 1220 bytes, one byte less: in its local header, which starts the spreadsheet, 22
+        # bytes into it, and in its header in the central directory, 24 bytes into it, at the offset that the end record
+        # holds 16 bytes into it.
         bytes   = spreadsheet.b
-        size    = bytes.byteslice(22, 4).unpack1("V")
         central = bytes.byteslice(bytes.rindex("PK\x05\x06".b) + 16, 4).unpack1("V")
-        [22, central + 24].each { |offset| bytes[offset, 4] = [size - 1].pack("V") }
+        [22, central + 24].each do |offset|
+          assert_equal 1220, bytes.byteslice(offset, 4).unpack1("V")
+          bytes[offset, 4] = [1219].pack("V")
+        end
 
         error = assert_raises(IOStreams::Errors::Corrupt) { damaged(bytes).read }
         assert_equal "archive/damaged.xlsx", error.display_name
@@ -90,7 +92,7 @@ class XlsxReaderTest < Minitest::Test
         else
           assert_instance_of IOStreams::Errors::StreamFailure, error
           assert_equal "The file \"[Content_Types].xml\" within the zip file archive/damaged.xlsx is corrupt: " \
-                       "invalid entry size (expected #{size - 1} but got #{size} bytes)", error.message
+                       "invalid entry size (expected 1219 but got 1220 bytes)", error.message
         end
       end
 

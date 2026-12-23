@@ -270,13 +270,23 @@ class ZipReaderTest < Minitest::Test
 
         # Returns [String] the name of a zip file holding the data as "data.csv", compressed, which records the supplied
         # size for it: in its local header, which starts the zip file, 22 bytes into it, and in its header in the central
-        # directory, 24 bytes into it, at the offset that the end record holds 16 bytes into it.
+        # directory, 24 bytes into it, at the offset that the end record holds 16 bytes into it. It is written without
+        # Zip64, which rubyzip 3 writes by default, so that those headers hold the size, rather than its Zip64 extra field.
         def zip_recording_size(size)
           zip_file_name = File.join(dir, "size.zip")
-          Zip::File.open(zip_file_name, create: true) { |zip| zip.get_output_stream("data.csv") { |io| io.write(data) } }
+          zip64         = ::Zip.write_zip64_support
+          begin
+            ::Zip.write_zip64_support = false
+            Zip::File.open(zip_file_name, create: true) { |zip| zip.get_output_stream("data.csv") { |io| io.write(data) } }
+          ensure
+            ::Zip.write_zip64_support = zip64
+          end
           bytes   = File.binread(zip_file_name)
           central = bytes.byteslice(bytes.rindex("PK\x05\x06".b) + 16, 4).unpack1("V")
-          [22, central + 24].each { |offset| bytes[offset, 4] = [size].pack("V") }
+          [22, central + 24].each do |offset|
+            assert_equal data.bytesize, bytes.byteslice(offset, 4).unpack1("V")
+            bytes[offset, 4] = [size].pack("V")
+          end
           File.binwrite(zip_file_name, bytes)
           zip_file_name
         end
