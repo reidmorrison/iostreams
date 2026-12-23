@@ -55,6 +55,12 @@ class EncryptedRangeTest < Minitest::Test
       "#{header_length + ((first - 1) * 48)}...#{header_length + ((last - 1) * 48) + 16 + 40}"
     end
 
+    # Returns [String] the key of the frames of a message whose data key the test keyring wraps.
+    def frame_key_of(message)
+      header = EncryptedMessages.header(message)
+      header.frame_key(TEST_KEYRING.unwrap(header.wrapped_keys, header.context))
+    end
+
     # Asserts that reading the range raises `IOStreams::Errors::Corrupt` with the supplied message.
     def assert_corrupt(message, range, reason, **)
       error = assert_raises(IOStreams::Errors::Corrupt) { read_range(message, range, **) }
@@ -163,9 +169,25 @@ class EncryptedRangeTest < Minitest::Test
         assert_equal [plaintext.byteslice(45..), ["0...4096", frames_range(3, 4)]], recorded(encrypted, 45..100)
       end
 
-      it "reads only the header for a range that starts at or after the end, or of no bytes" do
-        assert_equal ["".b, ["0...4096"]], recorded(encrypted, 50..)
+      it "reads the final frame for a range that starts at or after the end, which proves where the plaintext ends" do
+        assert_equal ["".b, ["0...4096", frames_range(4, 4)]], recorded(encrypted, 50..)
+        assert_equal ["".b, ["0...4096", frames_range(4, 4)]], recorded(encrypted, 60..70)
+      end
+
+      it "reads only the header for a range of no bytes" do
         assert_equal ["".b, ["0...4096"]], recorded(encrypted, 4...4)
+      end
+
+      it "reads through an empty final frame for a range that runs to the end" do
+        full  = EncryptedMessages.build(plaintext.byteslice(0, 32))
+        # The writer puts the last 16 bytes in the final frame, so this message ends with an empty final frame instead.
+        body  = IOStreams::Encrypted::Body.new(frame_key_of(full), EncryptedMessages.header(full).message_id, 16)
+        empty = full.byteslice(0, header_length) + body.seal(plaintext.byteslice(0, 16)) +
+                body.seal(plaintext.byteslice(16, 16)) + body.seal_final("")
+
+        assert_equal [plaintext.byteslice(20, 12), ["0...4096", frames_range(2, 3)]], recorded(empty, 20..)
+        assert_equal [plaintext.byteslice(0, 32), ["0...4096", frames_range(1, 2)]], recorded(empty, 0...32)
+        assert_equal ["".b, ["0...4096", frames_range(3, 3)]], recorded(empty, 32..)
       end
 
       it "reads more of a header that is longer than 4 KiB" do
@@ -243,12 +265,31 @@ class EncryptedRangeTest < Minitest::Test
       end
 
       it "raises Corrupt for data after the final frame, once the range reads the final frame" do
-        ["\x00".b, "\x00".b * 48, encrypted].each do |more|
+        ["\x00".b, "\x00".b * 31, "\x00".b * 48, encrypted].each do |more|
           longer = encrypted + more
 
           assert_equal plaintext.byteslice(0..15), read_range(longer, 0..15)
-          assert_corrupt(longer, 40..49, /\AFrame 4 of the encrypted data is its final frame, but its size holds more/)
+          assert_corrupt(longer, 40..49, "The encrypted data holds more data after its final frame")
+          assert_corrupt(longer, 0.., /\AThe encrypted data (holds more data after its final frame|is \d+ bytes)|\AFrame 4 /)
         end
+      end
+
+      it "raises Corrupt for data after a final frame that holds the frame length, which the size cannot tell" do
+        full = EncryptedMessages.build(plaintext.byteslice(0, 48))
+
+        [1, 5, 31].each do |count|
+          assert_corrupt(full + ("x" * count), 0...48, "The encrypted data holds more data after its final frame")
+          assert_corrupt(full + ("x" * count), 40...48, "The encrypted data holds more data after its final frame")
+        end
+      end
+
+      it "raises Corrupt for a message cut short to an empty final frame, for a range that runs to the end" do
+        cut = encrypted.byteslice(0, EncryptedMessages.frame_offset(encrypted, 3, 16)) + ("\x00".b * 40)
+
+        assert_equal plaintext.byteslice(0...32), read_range(cut, 0...32)
+        assert_corrupt(cut, 0.., /holds a frame numbered 0 where frame 3 belongs/)
+        assert_corrupt(cut, 10..200, /holds a frame numbered 0 where frame 3 belongs/)
+        assert_corrupt(cut, 40.., /holds a frame numbered 0 where frame 3 belongs/)
       end
 
       it "raises Corrupt for data that is empty, or not an encrypted message" do
@@ -353,14 +394,44 @@ class EncryptedRangeTest < Minitest::Test
         assert_equal plaintext.byteslice(45..), data
         assert_equal "0...4096", asked.first
         assert_equal "#{length + 144}...#{length + 168}", asked[-2]
-        assert_equal "#{length + 96}...#{length + 200}", asked.last
+        assert_equal "#{length + 96}...#{length + 202}", asked.last
       end
 
       it "reads only the header and the frames of a range that ends within the plaintext that its size holds" do
         message = EncryptedMessages.signed(Random.new(3).bytes(1000), signing_key: signing_key)
         length  = EncryptedMessages.header_length(message)
 
-        assert_equal ["0...4096", "#{length}...#{length + 56}"], recorded(message, 0..3).last
+        assert_equal ["0...4096", "#{length}...#{length + 58}"], recorded(message, 0..3).last
+      end
+
+      it "raises Corrupt for data after its footer, or a footer missing or cut short, once the range reads the final frame" do
+        # A signature of a fixed length, since one that ECDSA makes is from 102 to 104 bytes, and a range does not verify it.
+        fixed  = EncryptedMessages.signed(plaintext, signing_key: signing_key, signature: "s" * 103)
+        footer = fixed.bytesize - EncryptedMessages.body_end(fixed)
+
+        assert_corrupt("#{fixed}x", 40.., "The encrypted data holds more data after its footer")
+        assert_corrupt("#{fixed}xy", 48..49, "The encrypted data holds more data after its footer")
+        assert_corrupt(fixed.byteslice(0, fixed.bytesize - footer), 0..,
+                       /\AThe encrypted data is \d+ bytes, which does not end with a final frame/)
+        assert_corrupt(fixed.byteslice(0, fixed.bytesize - 1), 40..49, "The encrypted data ends within the signature in its footer")
+        assert_equal plaintext.byteslice(0..15), read_range("#{fixed}x", 0..15)
+      end
+
+      it "reads a message whose signature is as long as one can be, and raises Corrupt once a byte follows its footer" do
+        longest = EncryptedMessages.signed(plaintext, signing_key: signing_key, signature: "s" * 104)
+
+        assert_equal plaintext.byteslice(20..), read_range(longest, 20..)
+        assert_corrupt("#{longest}x", 40.., /\AThe encrypted data is \d+ bytes, which does not end with a final frame/)
+      end
+
+      it "raises Corrupt for a forged empty final frame after a message cut short, for a range that runs to the end" do
+        cut    = signed.byteslice(0, EncryptedMessages.frame_offset(signed, 3, 16))
+        head   = [0xFFFF_FFFF, 3, 0, 0, 3, 0].pack("NNNNNN")
+        forged = cut + head + ("t" * 16) + EncryptedMessages.footer("s" * 103)
+
+        assert_equal plaintext.byteslice(0...32), read_range(forged, 0...32)
+        assert_corrupt(forged, 0.., "The encrypted data was changed or damaged: its authentication tag does not verify")
+        assert_corrupt(forged, 10..200, "The encrypted data was changed or damaged: its authentication tag does not verify")
       end
 
       it "raises Corrupt for a size that does not end with its final frame and a footer" do
@@ -417,6 +488,20 @@ class EncryptedRangeTest < Minitest::Test
         changed = EncryptedMessages.flip(encrypted, EncryptedMessages.frame_offset(encrypted, 1, 16) + 20)
 
         assert_raises(IOStreams::Errors::Corrupt) { read_pipe(changed, 20..21) }
+      end
+
+      it "raises Corrupt for data after the final frame, or after the footer of a signed message, once it reads the final frame" do
+        signed = EncryptedMessages.signed(plaintext)
+        error  = assert_raises(IOStreams::Errors::Corrupt) { read_pipe("#{encrypted}junk", 40..) }
+        assert_equal "The encrypted data holds more data after its final frame", error.message
+
+        error = assert_raises(IOStreams::Errors::Corrupt) { read_pipe("#{signed}x", 40..) }
+        assert_equal "The encrypted data holds more data after its footer", error.message
+
+        error = assert_raises(IOStreams::Errors::Corrupt) { read_pipe(signed.byteslice(0, EncryptedMessages.body_end(signed)), 40..) }
+        assert_match(/\AThe encrypted data ends after its final frame, without the footer/, error.message)
+
+        assert_equal plaintext.byteslice(0..3), read_pipe("#{encrypted}junk", 0..3)
       end
     end
   end

@@ -531,17 +531,22 @@ A range that can reach the end of the file, such as `1_000_000..`, also needs th
 from the size of the file, since every frame but the last holds the frame length of plaintext. An unsigned file needs
 no more requests for it. A signed file ends with a signature, after its final frame, of a length that varies, so the
 start of each frame that can be its final frame is read, 24 bytes each, which is one or two more requests for frames
-longer than 40 bytes.
+longer than 40 bytes. A range without an end, or that ends past the end of the plaintext, then reads through the
+final frame, whose tag proves where the plaintext ends, so that a file cut short raises rather than returning less:
+also a range that starts at or after the end, which returns `""` once the final frame verifies. A range that ends at
+the end of the plaintext reads only the frames that hold it.
 
 A range proves only the frames that it reads. A file that was cut short or changed after the range is not detected,
 and the signature of a signed file, which covers the whole file, is not verified, so a range of a signed file does not
-show which key holder wrote it, though each frame that it reads is still authenticated with the data key. A frame that
-it reads, which shows that the size of the file does not end where its frames do, such as data after its final frame,
-raises `IOStreams::Errors::Corrupt`. To check a whole file, read the whole file.
+show which key holder wrote it, though each frame that it reads is still authenticated with the data key. A range that
+reads the final frame checks that the file ends right after it, or after the footer of a signed file, as reading the
+whole file does, and raises `IOStreams::Errors::Corrupt` for data after it, or for a frame where the size of the file
+puts the end of the plaintext that is not the final frame. To check a whole file, read the whole file.
 
 An IO whose size is not known, such as a pipe supplied to `IOStreams.stream`, cannot be read from the middle either, so
 its frames are read and verified in turn from the first, as reading the whole file does, and the plaintext before the
-range is discarded.
+range is discarded. A range of it that reads the final frame also reads the footer of a signed file, and raises
+`IOStreams::Errors::Corrupt` for data after either, without verifying the signature.
 
 A range is of the bytes that your code reads, so every stream that the file name implies must read a range of its
 data, which only `.encrypted` does: a range of `data.csv.gz.encrypted` raises `ArgumentError` before the file is

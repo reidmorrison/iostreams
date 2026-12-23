@@ -113,12 +113,13 @@ module IOStreams
       # Returns [Integer] the number of bytes of plaintext of a body of the supplied number of bytes: the frame length in
       # each frame before the final one, and the rest in the final one. For a number that no body is, such as that of a
       # body that was cut short, returns the plaintext of the longest body that is shorter, which is also that of the
-      # shortest one that is longer, so that every body of at least that number of bytes holds at least this many.
+      # shortest one that is longer, so that every body of at least that number of bytes holds at least this many. At
+      # most the plaintext of as many frames as the format can number.
       def plaintext_size(size)
         return 0 if size < FINAL_FRAME_OVERHEAD
 
         frames, rest = (size - FINAL_FRAME_OVERHEAD).divmod(@frame_length + FRAME_OVERHEAD)
-        (frames * @frame_length) + [rest, @frame_length].min
+        [(frames * @frame_length) + [rest, @frame_length].min, END_MARKER * @frame_length].min
       end
 
       # Returns [Range<Integer>] the sequence numbers of the frames that can be the final frame of a body of `least` to
