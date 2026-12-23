@@ -10,6 +10,11 @@ module IOStreams
       # The number of bytes of the length of the signature.
       LENGTH_SIZE = 2
 
+      # The most bytes of the footer of a signature that can verify, see `IOStreams::Encrypted::Signature::MAX_LENGTH`,
+      # which finds where the final frame of a signed message ends from the size of the message, see
+      # `IOStreams::Encrypted::Reader::Ranges`.
+      MAX_LENGTH = LENGTH_SIZE + Signature::MAX_LENGTH
+
       # Returns [String] the signature, as binary, frozen.
       attr_reader :signature
 

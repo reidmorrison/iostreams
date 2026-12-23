@@ -120,10 +120,12 @@ Each kind of path reads only the bytes of the range, where its store can:
 | An IO supplied to `IOStreams.stream` | Counts the range from where the IO is, as `#read` would read it. An IO that can seek, such as a `File` or a `StringIO`, seeks to the range, and any other, such as a pipe, is read and discarded up to it. The IO is left after the last byte read, and is not closed |
 | A scheme registered with `IOStreams.register_scheme` | Reads the file from the start, as it reads the whole file, discarding the bytes before the range |
 
-A range is of the bytes that your code reads, after the streams that the file name implies, but no stream can yet
-read a range of its data without reading every byte before it, so a range of a compressed or encrypted file, such as
-`data.csv.gz`, `data.zip`, `data.csv.pgp`, `data.csv.enc` or `data.csv.encrypted`, raises `ArgumentError` before the
-file is opened. To read a range of such a file as it is stored, use [`#raw`](#data-as-it-is-stored):
+A range is of the bytes that your code reads, after the streams that the file name implies. An `.encrypted` file
+reads a range of its plaintext, decrypting only the frames that hold it, see
+[Reading a range of a file](encryption#reading-a-range-of-a-file). Every other stream can only find a byte of its data
+by reading every byte before it, so a range of a compressed or otherwise encrypted file, such as `data.csv.gz`,
+`data.zip`, `data.csv.pgp`, `data.csv.enc` or `data.csv.gz.encrypted`, raises `ArgumentError` before the file is
+opened. To read a range of such a file as it is stored, use [`#raw`](#data-as-it-is-stored):
 
 ~~~ruby
 IOStreams.path("data.csv.gz").raw.read(range: 0..1023)

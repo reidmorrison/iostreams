@@ -464,11 +464,12 @@ module IOStreams
     # - A range that runs past the end of the data returns the bytes within it, and one that starts at or after its end
     #   returns "", rather than raising, as the ranges of S3 and HTTP would. A range of no bytes, such as `5...5`, returns
     #   "". A file that does not exist still raises `IOStreams::Errors::NotFound`, as a whole read does.
-    # - A range is of the bytes that #read returns, after the streams, so it raises ArgumentError for a path or stream
-    #   with a stream whose format cannot read a range of its data without reading the data before it, which none can
-    #   yet, such as a `.gz`, `.zip`, `.pgp`, `.enc` or `.encrypted` file. Read a range of the bytes as they are stored
-    #   with #raw instead, such as `IOStreams.path("data.csv.gz").raw.read(range: 0..1023)`. A file without streams, such
-    #   as `data.csv` or `data.parquet`, is read as it is stored.
+    # - A range is of the bytes that #read returns, after the streams. An `.encrypted` file reads a range of its
+    #   plaintext, decrypting only the frames that hold it, see `IOStreams::Encrypted::Reader.open_ranges`. It raises
+    #   ArgumentError for a path or stream with a stream whose format cannot read a range of its data without reading the
+    #   data before it, which no other format can, such as a `.gz`, `.zip`, `.pgp` or `.enc` file. Read a range of the
+    #   bytes as they are stored with #raw instead, such as `IOStreams.path("data.csv.gz").raw.read(range: 0..1023)`. A
+    #   file without streams, such as `data.csv` or `data.parquet`, is read as it is stored.
     # - It also raises ArgumentError with an encoding set with #encoding, since a range can start or end within a
     #   character, and for a range without a start, such as `..999`, a negative offset, an offset that is not an Integer,
     #   a range that ends before it starts, such as `10..5`, or a length or buffer as well, see `IOStreams::ByteRange.from`,
