@@ -42,9 +42,10 @@ module IOStreams
       def self.stream(output_stream, level: nil)
         check(level: level)
 
-        encoder = Zstd.library.encoder(output_stream, level: level)
-        Utils.finish_or_abort(finish: -> { encoder.finish }, abort: -> { encoder.close }) do
-          yield Compressor.new(encoder)
+        encoder    = Zstd.library.encoder(output_stream, level: level)
+        compressor = Compressor.new(encoder)
+        Utils.finish_or_abort(finish: -> { compressor.__send__(:finish) }, abort: -> { encoder.close }) do
+          yield compressor
         end
       end
 
@@ -55,6 +56,8 @@ module IOStreams
 
         def initialize(encoder)
           @encoder = encoder
+          @closed  = false
+          @failed  = false
         end
 
         # Like `IO#flush`: writes what was written so far to the output stream, compressed, ending the block of zstd in
@@ -77,18 +80,27 @@ module IOStreams
         # which nothing more can be written. Returns nil, as `IO#close` does, and does nothing once the stream is closed.
         # The writer ends the frame itself once the block returns, so the block need not close the stream.
         #
+        # The stream is closed even when ending the frame raises, such as when the output stream fails, as an IO is
+        # closed when its `#close` raises, and the writer then raises once the block returns, see #finish.
+        #
         # Leaves the output stream open, since it belongs to the caller.
         def close
           return if closed?
 
-          @encoder.finish
+          @closed = true
+          begin
+            @encoder.finish
+          rescue Exception # rubocop:disable Lint/RescueException -- whatever stops the end of the frame
+            @failed = true
+            raise
+          end
           @encoder.flush
           nil
         end
 
-        # Returns [true|false] whether the stream is closed, see #close.
+        # Returns [true|false] whether the stream is closed, see #close, or the block of the writer has returned.
         def closed?
-          @encoder.finished?
+          @closed
         end
 
         # Like `IO#write`, see `IOStreams::Writable#write`. Raises IOError once the stream is closed, even for no objects,
@@ -99,6 +111,18 @@ module IOStreams
         end
 
         private
+
+        # Ends the zstd frame once the block returns, unless #close ended it, and closes the stream, so that a write once
+        # the block has returned raises, as it does once the block closed it, rather than starting another frame. Raises
+        # IOError when #close failed to end it, even when the block rescued that failure, so that what was written is not
+        # kept as a complete file, see `IOStreams::Utils.finish_or_abort`.
+        def finish
+          raise(IOError, "The zstd frame is not complete, since ending it with #close failed") if @failed
+          return if closed?
+
+          @closed = true
+          @encoder.finish
+        end
 
         # Raises IOError once the stream is closed, as an IO does.
         def check_open

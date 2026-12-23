@@ -172,6 +172,30 @@ class ZstdWriterTest < Minitest::Test
 
           assert_equal "", ZstdLibrary.decompress(output.string)
         end
+
+        it "writes no other frame once ending the frame failed, raising instead when the block returns" do
+          failing = Class.new(StringIO) do
+            attr_accessor :failing
+
+            def write(*)
+              raise(Errno::ENOSPC) if failing
+
+              super
+            end
+          end.new(+"".b)
+          error = assert_raises(IOError) do
+            IOStreams::Zstd::Writer.stream(failing) do |io|
+              io.write("id,name\n")
+              failing.failing = true
+              assert_raises(Errno::ENOSPC) { io.close }
+              assert_predicate io, :closed?
+              failing.failing = false
+            end
+          end
+
+          assert_equal "The zstd frame is not complete, since ending it with #close failed", error.message
+          assert_empty failing.string
+        end
       end
     end
 

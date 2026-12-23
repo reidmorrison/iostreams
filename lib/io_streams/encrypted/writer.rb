@@ -140,8 +140,7 @@ module IOStreams
         # take no more plaintext, see #check_open.
         def self.write(output_stream, body)
           frames = new(output_stream, body)
-          finish = -> { frames.__send__(:finish) unless frames.closed? }
-          Utils.finish_or_abort(finish: finish, abort: -> { frames.__send__(:abandon) }) do
+          Utils.finish_or_abort(finish: -> { frames.__send__(:complete) }, abort: -> { frames.__send__(:abandon) }) do
             yield frames
           end
         end
@@ -154,6 +153,7 @@ module IOStreams
           @frame_length  = body.frame_length
           @buffer        = String.new(encoding: Encoding::BINARY)
           @closed        = false
+          @failed        = false
         end
 
         # Like `IO#write`, see `IOStreams::Writable#write`. Raises IOError once the frames are closed, or the block of .write
@@ -186,12 +186,20 @@ module IOStreams
         # #check_open. Returns nil, as `IO#close` does, and does nothing once the frames are closed. .write writes the
         # final frame itself once the block returns, so the block need not close the frames.
         #
+        # The frames are closed even when writing the final frame raises, such as when the output stream fails, as an IO
+        # is closed when its `#close` raises, and .write then raises once the block returns, see #complete.
+        #
         # Leaves the output stream open, since it belongs to the caller.
         def close
           return if closed?
 
-          finish
           @closed = true
+          begin
+            finish
+          rescue Exception # rubocop:disable Lint/RescueException -- whatever stops the final frame
+            @failed = true
+            raise
+          end
           flush_output
           nil
         end
@@ -203,6 +211,15 @@ module IOStreams
         end
 
         private
+
+        # Writes the final frame once the block of .write returns, unless #close wrote it. Raises IOError when #close
+        # failed to write it, even when the block rescued that failure, so that the output is not kept as a complete
+        # message, see `IOStreams::Utils.finish_or_abort`.
+        def complete
+          raise(IOError, "The .encrypted message is not complete, since writing its final frame with #close failed") if @failed
+
+          finish unless closed?
+        end
 
         # Writes the final frame, which holds the rest of the plaintext, after which no more can be written, see .write.
         def finish

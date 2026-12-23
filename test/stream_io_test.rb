@@ -496,6 +496,57 @@ class StreamIOTest < Minitest::Test
           assert_equal "id,name\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
         end
 
+        it "raises for a write once the block has returned, leaving the file complete, for the #{name.inspect} stream" do
+          output = StringIO.new(+"".b)
+          kept   = nil
+          IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+            io.puts("id,name")
+            kept = io
+          end
+          written = output.string.dup
+
+          assert_raises(CLOSED_WRITE_ERRORS.fetch(name, IOError)) { kept.write("1,Jack\n" * 50_000) }
+          assert_equal written, output.string
+          assert_equal "id,name\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
+        end
+
+        # So that a path discards its file, see `IOStreams::Utils.finish_or_abort`, rather than keep one that is not
+        # complete, as it would were the block to raise. The gems that write `.gz` and `.bz2`, and compress `.enc`,
+        # raise for the end of the data written again, IOStreams for the others.
+        it "raises once the block returns when #close failed, though the block rescued it, for the #{name.inspect} stream" do
+          if defined?(JRuby) && %i[gz gzip enc].include?(name)
+            skip("JRuby's Zlib::GzipWriter#finish ends the gzip data again after it failed, rather than raising")
+          end
+
+          output = Class.new(StringIO) do
+            attr_accessor :failing
+
+            def write(*)
+              raise(Errno::ENOSPC) if failing
+
+              super
+            end
+          end.new(+"".b)
+          error = assert_raises(StandardError) do
+            IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+              io.puts("id,name")
+              output.failing = true
+              assert_raises(Errno::ENOSPC) { io.close }
+              next if %i[gz gzip enc bz2].include?(name)
+
+              assert_predicate io, :closed?
+              write_error = assert_raises(IOError) { io.write("1,Jack\n") }
+
+              assert_equal "closed stream", write_error.message
+            end
+          end
+          # bzip2-ffi loads only once its stream opens.
+          expected = name == :bz2 ? ::Bzip2::FFI::Error::SequenceError : CLOSED_WRITE_ERRORS.except(:zip).fetch(name, IOError)
+
+          assert_instance_of expected, error
+          assert_match(/is not complete/, error.message) unless %i[gz gzip enc bz2].include?(name)
+        end
+
         it "closes within a stream that has no #flush, such as that of a format of the application, for the " \
            "#{name.inspect} stream" do
           Dir.mktmpdir do |dir|

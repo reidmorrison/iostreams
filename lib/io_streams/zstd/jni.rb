@@ -94,17 +94,13 @@ module IOStreams
           @output.flush
         end
 
-        # Writes the end of the zstd frame, once, without closing the output stream, which belongs to the caller.
+        # Writes the end of the zstd frame, without closing the output stream, which belongs to the caller. Only once,
+        # also when writing it raises.
         def finish
           return if @finished
 
-          @zstd.close
           @finished = true
-        end
-
-        # Returns [true|false] whether the end of the zstd frame is written, see #finish.
-        def finished?
-          @finished
+          @zstd.close
         end
 
         # Frees the native compression context, discarding the data not yet written when writing did not finish,

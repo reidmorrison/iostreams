@@ -120,17 +120,14 @@ module IOStreams
           @output_stream.flush if @output_stream.respond_to?(:flush)
         end
 
-        # Writes the end of the zstd frame, once, without closing the output stream, which belongs to the caller.
+        # Writes the end of the zstd frame, without closing the output stream, which belongs to the caller. Only once,
+        # also when writing it raises, since zstd has ended the frame, and would end a new, empty one, which a reader
+        # would take for the end of the data.
         def finish
           return if @finished
 
-          @output_stream.write(@zstd.finish)
           @finished = true
-        end
-
-        # Returns [true|false] whether the end of the zstd frame is written, see #finish.
-        def finished?
-          @finished
+          @output_stream.write(@zstd.finish)
         end
 
         # Ends writing without the end of the zstd frame, when writing did not finish. Nothing to free, since zstd-ruby

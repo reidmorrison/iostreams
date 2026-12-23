@@ -7079,15 +7079,20 @@ the file uses, so code that flushes on a timer, or after each batch, keeps worki
 `io.flush` hands on what the stream can of what was written so far to the stream below it, compressed or encrypted,
 such as the file of the path, and flushes that stream, so that a slow upload or a reader at the other end of a pipe
 receives it. It can be called at any time, before anything is written, and again with nothing new to flush, and returns
-the stream, as `IO#flush` returns the IO, so writes can follow it, such as `io.flush.puts("x")`. A flush ends the
-block of compressed data in progress, so flushing often, such as after every line, compresses less well.
+the stream, as `IO#flush` returns the IO, so writes can follow it, such as `io.flush.puts("x")`. A flush that ends
+the block of compressed data in progress, as that of `.gz`, `.bz2` or `.zst` does, compresses less well when it is
+called often, such as after every line.
 
 `io.close` within the block ends the data at once, such as with the trailer of a gzip file, so what was written so far
-is a complete file, even if the block then raises, and flushes it to the stream below, as `IO#close` flushes what it
-holds. It never closes the stream below, nor an IO that you supply, which belong to you. It returns nil, as
-`IO#close` does, and does nothing once the stream is closed. A write after it raises, as it does to a closed IO.
-`io.closed?` says whether the stream is closed. The block need not close the stream, since each stream ends its data
-once the block returns:
+is a complete file, and flushes it to the stream below, as `IO#close` flushes what it holds. An IO that you supply
+with `IOStreams.stream(io)` then holds the complete file even if the block raises afterwards, while a path still
+discards its file when the block raises, see [When writing fails](#when-writing-fails). It never closes the stream
+below, nor an IO that you supply, which belong to you. It returns nil, as `IO#close` does, and does nothing once the
+stream is closed. A write after it raises, as it does to a closed IO. `io.closed?` says whether the stream is closed.
+When ending the data fails, such as when the disk is full, the stream of a `.zst`, `.zip`, `.xlsx`, `.xlsm` or
+`.encrypted` file is closed all the same, as an IO is, and the write raises once the block returns, even if the block
+rescued the failure, so that the file that is not complete is not kept. The block need not close the stream, since
+each stream ends its data once the block returns:
 
 ~~~ruby
 IOStreams.path("people.csv.zst").writer do |io|

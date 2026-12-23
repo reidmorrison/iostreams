@@ -154,7 +154,7 @@ module IOStreams
                                                          time_columns: time_columns, number_columns: number_columns)
         writer      = rows ? rows_writer : new(rows_writer, workbook)
         finish      = lambda do
-          writer.finish
+          rows ? writer.finish : writer.__send__(:complete)
           # Ends the zip file without closing the output stream.
           workbook.close
         rescue Exception # rubocop:disable Lint/RescueException -- releases the part whatever ends the finish
@@ -216,20 +216,23 @@ module IOStreams
       # does, and does nothing once the stream is closed. The writer ends the workbook itself once the block returns, so
       # the block need not close the stream.
       #
-      # Raises as #finish does for a last record that ends within a quoted value, leaving the stream open.
+      # The stream is closed even when this raises, as an IO is closed when its `#close` raises: for a last record that
+      # ends within a quoted value, see #finish, or when ending the workbook fails, such as when the output stream fails,
+      # see `IOStreams::Xlsx::WorkbookWriter#close`. The writer then raises once the block returns, even when the block
+      # rescued it, so that the output is not kept as a complete workbook.
       #
       # Leaves the output stream open, since it belongs to the caller.
       def close
         return if closed?
 
+        @closed = true
         finish
         @workbook.close
-        @closed = true
         @workbook.flush
         nil
       end
 
-      # Returns [true|false] whether the stream is closed, see #close.
+      # Returns [true|false] whether the stream is closed, see #close, or the block of the writer has returned.
       def closed?
         @closed
       end
@@ -242,6 +245,14 @@ module IOStreams
       end
 
       private
+
+      # Writes the last record once the block returns, unless #close wrote it, and closes the stream, so that a write
+      # once the block has returned raises, as it does once the block closed it, rather than adding a row to a workbook
+      # that has ended. Raises as #finish does, also when #close raised for the last record, which it still holds.
+      def complete
+        @closed = true
+        finish
+      end
 
       # Raises IOError once the stream is closed, as an IO does.
       def check_open

@@ -144,6 +144,7 @@ module IOStreams
           @zip    = zip
           @output = output
           @closed = false
+          @failed = false
         end
 
         # Like `IO#flush`: flushes the output stream, when it has `#flush`, as a File does, while the stream of a format
@@ -160,7 +161,7 @@ module IOStreams
         #
         # Raises IOError once the stream is closed, as `IO#flush` does.
         def flush
-          raise(IOError, "closed stream") if closed?
+          raise(::IOError, "closed stream") if closed?
 
           entry_writer = __getobj__
           entry_writer.flush if entry_writer.respond_to?(:flush)
@@ -177,29 +178,52 @@ module IOStreams
         #
         # Unlike the gem's `#close`, which the stream passed `#close` on to, also ends the zip file, which was otherwise
         # ended only once the block returned, so not when it then raised.
+        #
+        # The stream is closed even when ending the zip file raises, such as when the output stream fails, as an IO is
+        # closed when its `#close` raises, and the writer then raises once the block returns, see #finish.
         def close
           return if closed?
 
-          finish
+          @closed = true
+          begin
+            end_zip
+          rescue Exception # rubocop:disable Lint/RescueException -- whatever stops the end of the zip file
+            @failed = true
+            raise
+          end
           @output.flush if @output.respond_to?(:flush)
           nil
         end
 
-        # Returns [true|false] whether the stream is closed, see #close.
+        # Returns [true|false] whether the stream is closed, see #close, or the block of the writer has returned.
         def closed?
           @closed
         end
 
         private
 
-        # Ends the file within the zip file, and the zip file, without flushing the output stream, unless the stream is
-        # closed, which ended them, see #close.
+        # Ends the file within the zip file, and the zip file, once the block returns, without flushing the output stream,
+        # unless #close ended them. Raises IOError when #close failed to end them, even when the block rescued that
+        # failure, so that what was written is not kept as a complete zip file, see `IOStreams::Utils.finish_or_abort`.
         def finish
+          raise(::IOError, "The zip file is not complete, since ending it with #close failed") if @failed
           return if closed?
 
+          @closed = true
+          end_zip
+        end
+
+        def end_zip
           __getobj__.close
           @zip.close
-          @closed = true
+        end
+
+        # Raises IOError once #close failed to end the zip file, as an IO does once it is closed, since the gem's writer,
+        # whose `#close` raised before it marked itself closed, would pass the data on to its deflater, which has ended.
+        def write_data(data)
+          raise(::IOError, "closed stream") if @failed
+
+          super
         end
       end
     end
