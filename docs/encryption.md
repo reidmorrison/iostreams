@@ -496,6 +496,57 @@ Keys that start with `aws-crypto-` are reserved for the AWS Encryption SDK, so w
 `ArgumentError`. A [signed file](#signed-files) holds its public key under `aws-crypto-public-key`, which the `context`
 option can require when reading, as any other pair, so that only the file signed with that key is read.
 
+## Reading a range of a file
+
+`range:` reads a range of the plaintext of an `.encrypted` file, such as 1,000 bytes from the middle of a large file,
+decrypting only the frames that hold it, without reading or decrypting the rest of the file. The range is a Ruby Range
+of the offsets of the bytes of the plaintext, as for any other file, see
+[Reading a range of bytes](streams#reading-a-range-of-bytes):
+
+~~~ruby
+path = IOStreams.path("s3://my-bucket/archive.bin.encrypted")
+
+data = path.read(range: 1_000_000...1_001_000)
+
+path.reader(range: 5_000_000..) do |io|
+  while (block = io.read(65_536))
+    process(block)
+  end
+end
+~~~
+
+It returns the same bytes as reading the whole file and taking the range of them: a range that runs past the end of
+the plaintext returns the bytes within it, and one that starts at or after its end returns `""`. It reads:
+
+* the first 4 KiB of the file, or more when its header is longer, and unwraps its data key with the keyrings, as
+  reading the whole file does, with the same checks in the same order: the pairs that the `context` option requires,
+  see [Encryption context](#encryption-context), and the public key of a [signed file](#signed-files), before any
+  keyring is asked, then the key commitment and the tag of the header;
+* then only the frames that hold the range, with one request of the store, or with the requests of 8 MiB in which
+  S3 and Google Cloud Storage read a range. Each frame is verified with the data key and its frame number, as reading
+  the whole file verifies it, so a changed frame, or one moved from elsewhere in the file, raises
+  `IOStreams::Errors::Corrupt` before its plaintext is returned.
+
+A range that can reach the end of the file, such as `1_000_000..`, also needs the size of the plaintext, which is found
+from the size of the file, since every frame but the last holds the frame length of plaintext. An unsigned file needs
+no more requests for it. A signed file ends with a signature, after its final frame, of a length that varies, so the
+start of each frame that can be its final frame is read, 24 bytes each, which is one or two more requests for frames
+longer than 40 bytes.
+
+A range proves only the frames that it reads. A file that was cut short or changed after the range is not detected,
+and the signature of a signed file, which covers the whole file, is not verified, so a range of a signed file does not
+show which key holder wrote it, though each frame that it reads is still authenticated with the data key. A frame that
+it reads, which shows that the size of the file does not end where its frames do, such as data after its final frame,
+raises `IOStreams::Errors::Corrupt`. To check a whole file, read the whole file.
+
+An IO whose size is not known, such as a pipe supplied to `IOStreams.stream`, cannot be read from the middle either, so
+its frames are read and verified in turn from the first, as reading the whole file does, and the plaintext before the
+range is discarded.
+
+A range is of the bytes that your code reads, so every stream that the file name implies must read a range of its
+data, which only `.encrypted` does: a range of `data.csv.gz.encrypted` raises `ArgumentError` before the file is
+opened, since gzip would have to read every byte before the range.
+
 ## Other languages and the AWS Encryption CLI
 
 `.encrypted` files are compatible with the AWS Encryption SDK: IOStreams reads and writes version 2 of its
@@ -631,6 +682,8 @@ Each frame is checked before its plaintext is handed on, so a damaged frame rais
 read, while the frames before it have been read already, as with any other stream. The signature of a signed file is
 checked once the whole file has been read, before the plaintext of its final frame is handed on. To process a file
 only when the whole of it reads, read it once before processing it, or process it within a database transaction.
+A range of a file raises these failures for what it reads: the header, the data key and the frames that hold the
+range, but not the signature, see [Reading a range of a file](#reading-a-range-of-a-file).
 
 Writing never leaves a file that a reader accepts unless the write finished: an exception raised within the block
 discards the file, and data written to an IO that you supply lacks its final frame, so reading it raises `Corrupt`.
