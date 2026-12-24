@@ -32,8 +32,12 @@ module Paths
         end
       end
 
-      def reader(data = self.data, range_size: 8, **)
-        IOStreams::Paths::S3::RangeReader.new(object(data, **), range_size: range_size)
+      def reader(data = self.data, range_size: 8, range: IOStreams::ByteRange.new(0), **)
+        ranges(object(data, **), range_size: range_size).reader(range) { |io| io }
+      end
+
+      def ranges(request, range_size: 8)
+        IOStreams::Paths::S3::Ranges.new(request, block_size: range_size)
       end
 
       describe ".supports?" do
@@ -53,7 +57,7 @@ module Paths
 
           assert_equal(["bytes=0-7"], requests.map { |params| params[:range] })
           assert_raises(Aws::S3::Errors::NoSuchKey) do
-            IOStreams::Paths::S3::RangeReader.new(->(**) { raise Aws::S3::Errors::NoSuchKey.new(nil, "missing") })
+            IOStreams::Paths::S3::RangeReader.new(ranges(->(**) { raise Aws::S3::Errors::NoSuchKey.new(nil, "missing") }))
           end
         end
       end
@@ -61,7 +65,7 @@ module Paths
       describe "#read" do
         it "reads the whole object, one range at a time" do
           assert_equal data, reader.read
-          assert_equal(["bytes=0-7", "bytes=8-15", "bytes=16-23"], requests.map { |params| params[:range] })
+          assert_equal(["bytes=0-7", "bytes=8-15", "bytes=16-19"], requests.map { |params| params[:range] })
         end
 
         it "reads a length across ranges, and nil at the end, like IO#read" do
@@ -99,7 +103,7 @@ module Paths
         end
 
         it "reads the whole object from a response without a range" do
-          io = IOStreams::Paths::S3::RangeReader.new(->(**) { Response.new(body: StringIO.new(data)) }, range_size: 8)
+          io = ranges(->(**) { Response.new(body: StringIO.new(data)) }).reader(IOStreams::ByteRange.new(0)) { |range| range }
 
           assert_equal data, io.read
         end
@@ -108,7 +112,7 @@ module Paths
       describe "a range without any data" do
         it "raises before the end of the object, rather than ending it early" do
           responses = [Response.new(body: StringIO.new("0123"), content_range: "bytes 0-3/20"), Response.new(body: StringIO.new(""))]
-          io        = IOStreams::Paths::S3::RangeReader.new(->(**) { responses.shift }, range_size: 4)
+          io        = IOStreams::Paths::S3::RangeReader.new(ranges(->(**) { responses.shift }), range_size: 4)
 
           assert_equal "0123", io.read(4)
           assert_raises(IOStreams::Errors::CommunicationsFailure) { io.read(4) }

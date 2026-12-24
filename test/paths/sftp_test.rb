@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require_relative "../range_cases"
+require "digest"
 require "logger"
 require "socket"
 
@@ -66,6 +68,29 @@ module Paths
 
           assert_instance_of IOStreams::Errors::CommunicationsFailure, error
           assert_equal missing_path.display_name, error.display_name
+        end
+      end
+
+      describe "reading a range" do
+        # Writing with a password waits several seconds per file, so each file is written once.
+        def self.written
+          @written ||= {}
+        end
+
+        def range_path(data)
+          path = root_path.join("range_#{Digest::MD5.hexdigest(data)}.bin")
+          self.class.written[path.to_s] ||= path.write(data) || true
+          path
+        end
+
+        let(:missing_range_path) { root_path.join("range_missing.bin") }
+
+        include RangeCases
+
+        it "reads a range of a file larger than a request" do
+          data = Random.new(42).bytes(200_000)
+
+          assert_equal data.byteslice(70_000, 100_000), range_path(data).read(range: 70_000...170_000)
         end
       end
 
@@ -465,6 +490,55 @@ module Paths
 
       def shutdown!
         nil
+      end
+    end
+
+    # Minimal stand-in for a Net::SFTP session, which reads the supplied files, by remote name, at an offset, up to
+    # `limit` bytes with each read, as a server limits each read, raising the SFTP status code `error` for each read
+    # when supplied.
+    class StubRangeSession
+      Attributes = Data.define(:size)
+
+      # The [operation, *arguments] of each request.
+      attr_reader :requests
+
+      def initialize(files, limit: nil, error: nil)
+        @files    = files
+        @limit    = limit
+        @error    = error
+        @requests = []
+      end
+
+      def open!(name, flags)
+        requests << [:open, name, flags]
+        raise StubStatusException, 2 unless @files.key?(name)
+
+        name
+      end
+
+      def read!(handle, offset, length)
+        requests << [:read, offset, length]
+        raise StubStatusException, @error if @error
+
+        data = @files.fetch(handle)
+        offset >= data.bytesize ? nil : data.byteslice(offset, [length, @limit].compact.min)
+      end
+
+      def fstat!(handle)
+        requests << [:fstat]
+        Attributes.new(@files.fetch(handle).bytesize)
+      end
+
+      def close!(handle)
+        requests << [:close, handle]
+      end
+
+      def session
+        self
+      end
+
+      def shutdown!
+        requests << [:shutdown]
       end
     end
 
@@ -2133,6 +2207,97 @@ module Paths
             assert_same path, path.delete_all
             assert_equal [[:remove, "/data/a.csv"], [:rmdir, "/data"]], session.deleted
           end
+        end
+      end
+
+      describe "reading a range" do
+        let(:files) { {} }
+        let(:session) { StubRangeSession.new(files) }
+
+        # Replaces Net::SFTP with a stand-in whose session reads the files, while each test runs.
+        before do
+          session = self.session
+          stub_sftp = Module.new
+          stub_sftp.const_set(:StatusException, StubStatusException)
+          stub_sftp.define_singleton_method(:start) { |_hostname, _username, _options, &block| block.call(session) }
+          @original_sftp = Net.send(:remove_const, :SFTP) if defined?(Net::SFTP)
+          Net.const_set(:SFTP, stub_sftp)
+        end
+
+        after do
+          Net.send(:remove_const, :SFTP)
+          Net.const_set(:SFTP, @original_sftp) if @original_sftp
+        end
+
+        def range_path(data)
+          name        = "/data/file#{files.size}.bin"
+          files[name] = data
+          new_path("sftp://example.org#{name}", username: "jack")
+        end
+
+        let(:missing_range_path) { new_path("sftp://example.org/data/missing.bin", username: "jack") }
+
+        include RangeCases
+
+        it "reads only the bytes of the range, up to 64 KiB with each request, and closes the file" do
+          path = range_path(Random.new(42).bytes(200_000))
+
+          assert_equal files.values.first.byteslice(10, 150_000), path.read(range: 10...150_010)
+          assert_equal [[:open, "/data/file0.bin", "r"], [:read, 10, 65_536], [:read, 65_546, 65_536],
+                        [:read, 131_082, 18_928], [:close, "/data/file0.bin"]], session.requests
+        end
+
+        describe "a server that returns fewer bytes than requested" do
+          let(:session) { StubRangeSession.new(files, limit: 3) }
+
+          it "reads again from where the server stopped" do
+            files["/data/a.bin"] = "0123456789"
+            path = new_path("sftp://example.org/data/a.bin", username: "jack")
+
+            assert_equal "2345678", path.read(range: 2..8)
+            assert_equal([[:read, 2, 7], [:read, 5, 4], [:read, 8, 1]], session.requests.select { |request| request.first == :read })
+          end
+        end
+
+        it "reads a range within the login directory" do
+          files["data/a.bin"] = "0123456789"
+
+          assert_equal "345", new_path("sftp://example.org/~/data/a.bin", username: "jack").read(range: 3..5)
+        end
+
+        it "knows the size of the file, for the ranges that a stream format asks for in turn" do
+          path = range_path("0123456789")
+          read = path.send(:open_ranges) { |source| [source.size, source.read(IOStreams::ByteRange.new(8))] }
+
+          assert_equal [10, "89"], read
+        end
+
+        describe "a server that refuses each read" do
+          let(:session) { StubRangeSession.new(files, error: 3) }
+
+          it "tags the failure of a read as a failure of the path" do
+            files["/data/a.bin"] = "0123456789"
+            path  = new_path("sftp://example.org/data/a.bin", username: "jack")
+            error = assert_raises(IOStreams::Errors::PermissionDenied) { path.read(range: 0..3) }
+
+            assert_instance_of StubStatusException, error
+            assert_equal "sftp://example.org/data/a.bin", error.display_name
+          end
+        end
+
+        it "raises what the block raises as it is, rather than as a failure of the path" do
+          path  = range_path("0123456789")
+          error = assert_raises(StubStatusException) { path.reader(range: 0..3) { |_io| raise StubStatusException, 2 } }
+
+          refute_kind_of IOStreams::Errors::NotFound, error
+        end
+
+        it "raises ArgumentError for an ssh option that net-sftp does not support, before it connects" do
+          path  = new_path("sftp://example.org/data/a.bin", username: "jack", ssh_options: {"ProxyCommand" => "nc %h %p"})
+          error = assert_raises(ArgumentError) { path.read(range: 0..3) }
+
+          assert_includes error.message, "does not support the ssh option \"ProxyCommand\""
+          assert_empty session.requests
         end
       end
 

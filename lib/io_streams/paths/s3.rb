@@ -24,6 +24,7 @@ module IOStreams
       autoload :Failure, "io_streams/paths/s3/failure"
       autoload :Listing, "io_streams/paths/s3/listing"
       autoload :RangeReader, "io_streams/paths/s3/range_reader"
+      autoload :Ranges, "io_streams/paths/s3/ranges"
       autoload :Sdk, "io_streams/paths/s3/sdk"
       autoload :Uploader, "io_streams/paths/s3/uploader"
 
@@ -355,7 +356,7 @@ module IOStreams
       def stream_reader(&)
         if RangeReader.supports?(options_for(:get_object).keys)
           authorize!
-          input = RangeReader.new(->(**params) { request(:get_object, bucket: bucket_name, key: path, **params) })
+          input = RangeReader.new(object_ranges)
           return builder.reader(input, display_name: display_name, &)
         end
 
@@ -567,6 +568,25 @@ module IOStreams
       end
 
       private
+
+      # Yields the source of the bytes of the object, which requests only those of each range, see `Ranges`.
+      #
+      # Raises ArgumentError for the `range` or `part_number` option, which already chooses the bytes to read, see
+      # `RangeReader::RANGE_OPTIONS`, before any request.
+      def open_ranges
+        options = options_for(:get_object).keys & RangeReader::RANGE_OPTIONS
+        unless options.empty?
+          raise(ArgumentError, "A range of #{display_name} cannot be read with the #{store_label} option " \
+                               "#{options.map(&:inspect).join(' and ')}, which already chooses the bytes to read")
+        end
+
+        yield(object_ranges)
+      end
+
+      # Returns [Ranges] the bytes of the object, read by ranges, each with a `get_object` request of this path.
+      def object_ranges
+        Ranges.new(->(**params) { request(:get_object, bucket: bucket_name, key: path, **params) })
+      end
 
       # Returns [String] the scheme of the urls of this store, see URL_SCHEME.
       def url_scheme = self.class::URL_SCHEME

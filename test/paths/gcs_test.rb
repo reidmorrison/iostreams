@@ -2,6 +2,7 @@
 
 require_relative "../test_helper"
 require_relative "../s3_stub"
+require_relative "../range_cases"
 
 module Paths
   class GCSTest < Minitest::Test
@@ -26,6 +27,18 @@ module Paths
       let(:root_path) { IOStreams.path("gs://#{ENV.fetch('GCS_BUCKET_NAME', 'iostreams-test')}/iostreams_test", **credentials) }
 
       let(:directory) { root_path.join("gcs_test") }
+
+      describe "reading a range" do
+        def range_path(data)
+          path = directory.join("range.bin")
+          path.write(data)
+          path
+        end
+
+        let(:missing_range_path) { directory.join("range_missing.bin") }
+
+        include RangeCases
+      end
 
       it "writes, reads and deletes an object" do
         path = directory.join("a.txt")

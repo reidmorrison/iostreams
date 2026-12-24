@@ -421,6 +421,18 @@ module IOStreams
         end
       end
 
+      # Yields the source of the bytes of the file, which seeks to each range, see `IOStreams::IORanges`. The file is
+      # opened before the block is called, so that a file that does not exist raises `IOStreams::Errors::NotFound`, as
+      # #stream_reader does.
+      def open_ranges
+        file = tag_failure { ::File.open(path, "rb") }
+        begin
+          yield(IOStreams::IORanges.new(file))
+        ensure
+          file.close
+        end
+      end
+
       # Write to file
       #
       # Note:

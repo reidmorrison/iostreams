@@ -50,6 +50,7 @@ module IOStreams
       autoload :Listing, "io_streams/paths/sftp/listing"
       autoload :NetSSH, "io_streams/paths/sftp/net_ssh"
       autoload :Program, "io_streams/paths/sftp/program"
+      autoload :Ranges, "io_streams/paths/sftp/ranges"
 
       attr_reader :hostname, :username, :ssh_options, :url, :port
 
@@ -97,12 +98,13 @@ module IOStreams
       #   - Any other options supported by ssh_config.
       #     `man ssh_config` to see all available options.
       #
-      #   `#each_child`, `#exist?`, `#size`, `#mtime`, `#file?`, `#directory?`, `#empty?`, `#delete` and `#delete_all`
-      #   use the net-sftp gem instead of the sftp executable, so they only support these ssh options: HostKey,
-      #   IdentityKey, IdentityFile, UserKnownHostsFile, StrictHostKeyChecking, ConnectTimeout, ServerAliveInterval,
-      #   ServerAliveCountMax and LogLevel. Any other option raises ArgumentError for them.
-      #   They also need the ed25519 gem, and the bcrypt_pbkdf gem except on JRuby, when the host key or the
-      #   identity key is an ed25519 key. Reading and writing do not, since the sftp executable supports them.
+      #   `#each_child`, `#exist?`, `#size`, `#mtime`, `#file?`, `#directory?`, `#empty?`, `#delete`, `#delete_all`
+      #   and reading a range of a file, such as with `read(range: 0..1023)`, use the net-sftp gem instead of the sftp
+      #   executable, so they only support these ssh options: HostKey, IdentityKey, IdentityFile, UserKnownHostsFile,
+      #   StrictHostKeyChecking, ConnectTimeout, ServerAliveInterval, ServerAliveCountMax and LogLevel. Any other option
+      #   raises ArgumentError for them. They also need the ed25519 gem, and the bcrypt_pbkdf gem except on JRuby, when
+      #   the host key or the identity key is an ed25519 key. Reading and writing a whole file do not, since the sftp
+      #   executable supports them.
       #
       # Examples:
       #
@@ -532,6 +534,32 @@ module IOStreams
       def stream_reader(&)
         check_sshpass_password!
         spooled_reader("iostreams-sftp-reader", download: ->(file_name) { sftp_download(remote_path, file_name) }, &)
+      end
+
+      # Yields the source of the bytes of the file, which reads only those of each range, with net-sftp, see `Ranges`,
+      # rather than the sftp program, which transfers whole files. The file is opened before the block is called, so that
+      # a file that does not exist raises `IOStreams::Errors::NotFound`, as #stream_reader does.
+      #
+      # An exception that the block raises is raised once the session has closed, outside `#with_net_sftp`, as for
+      # `#each_child`, so that it is not tagged as a failure of this path, while each request that it makes of the file
+      # is, see `Ranges`.
+      def open_ranges
+        failure = nil
+        result  = with_net_sftp("SFTP read range capability") do |sftp|
+          handle = sftp.open!(remote_path, "r")
+          begin
+            yield(Ranges.new(sftp, handle, ->(&request) { tag_failure(&request) }))
+          rescue StandardError => e
+            failure = e
+            nil
+          ensure
+            # Once the session fails, it closes the file itself.
+            sftp.close!(handle) unless failure
+          end
+        end
+        raise(failure) if failure
+
+        result
       end
 
       # The sftp program uploads the whole file from a temp file, once the block returns, see

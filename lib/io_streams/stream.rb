@@ -417,12 +417,23 @@ module IOStreams
     #
     # The `:stream` mode reads bytes, so for example `read(1024)` on the stream it yields returns binary data, unless
     # an encode stream is set. The `:line`, `:array`, `:hash`, `:record` and `:slice` modes read UTF-8 text, see #each.
+    #
+    # In the `:stream` mode, `range:` reads only the bytes of a range, a block at a time as the block reads them, such as
+    # `reader(range: 1_000_000..) { |io| ... }` for every byte from offset 1,000,000, see #read, which describes the
+    # range. The stream yielded reads binary bytes. Raises ArgumentError for `range:` in any other mode, since a range of
+    # bytes can start or end within a line, a row or a character.
     def reader(mode = :stream, **args, &block)
       require_block!(:reader, block)
+      if mode != :stream && args.key?(:range)
+        raise(ArgumentError, "range: reads a range of bytes, in the :stream mode, not #{mode.inspect}, since a range " \
+                             "can start or end within a line, a row or a character")
+      end
+
       case mode
       when :stream
+        range = args.delete(:range)
         reject_stream_mode_options!(args)
-        stream_reader(&block)
+        range.nil? ? stream_reader(&block) : range_reader(ByteRange.from(range), &block)
       when :line
         line_reader(**args, &block)
       when :slice
@@ -446,11 +457,42 @@ module IOStreams
     # set, when it returns whole characters in that encoding, up to that number of bytes of them, or the first character
     # when it is longer.
     #
+    # With `range:`, returns [String] the bytes of the range, as binary, reading only those bytes where the store can,
+    # see below, such as `read(range: 1_000..1_999)` for the 1,000 bytes from offset 1,000:
+    # - The range is a Ruby Range of the offsets of bytes, counted from 0, inclusive or exclusive, such as `0..1023` or
+    #   `0...1024`, or endless, such as `1_000..` for every byte from offset 1,000.
+    # - A range that runs past the end of the data returns the bytes within it, and one that starts at or after its end
+    #   returns "", rather than raising, as the ranges of S3 and HTTP would. A range of no bytes, such as `5...5`, returns
+    #   "". A file that does not exist still raises `IOStreams::Errors::NotFound`, as a whole read does.
+    # - A range is of the bytes that #read returns, after the streams, so it raises ArgumentError for a path or stream
+    #   with a stream whose format cannot read a range of its data without reading the data before it, which none can
+    #   yet, such as a `.gz`, `.zip`, `.pgp`, `.enc` or `.encrypted` file. Read a range of the bytes as they are stored
+    #   with #raw instead, such as `IOStreams.path("data.csv.gz").raw.read(range: 0..1023)`. A file without streams, such
+    #   as `data.csv` or `data.parquet`, is read as it is stored.
+    # - It also raises ArgumentError with an encoding set with #encoding, since a range can start or end within a
+    #   character, and for a range without a start, such as `..999`, a negative offset, an offset that is not an Integer,
+    #   a range that ends before it starts, such as `10..5`, or a length or buffer as well, see `IOStreams::ByteRange.from`,
+    #   each before anything is opened.
+    # - A local file seeks to the range, S3 and Google Cloud Storage request it in ranges of 8 MiB, every one from the same
+    #   version of the object, an HTTP server is asked for it with a Range header, a server that sends the whole file
+    #   instead is read and discarded up to the range, and SFTP reads it with net-sftp, see `IOStreams::Paths::SFTP`.
+    # - The range of an IO supplied to `IOStreams.stream` is counted from where the IO is, so that it is a range of what
+    #   #read would return: one that can seek, such as a `File` or a `StringIO`, seeks to it, and any other, such as a
+    #   pipe, is read and discarded up to it. The IO is left after the last byte read, and never closed.
+    #
     # Notes:
     # - Use with caution since large files can cause a denial of service since
     #   this method will load the entire file into memory.
     # - Recommend using instead `#reader` to read a block into memory at a time.
-    def read(*args)
+    def read(*args, range: nil)
+      unless range.nil?
+        unless args.empty?
+          raise(ArgumentError, "A length or buffer cannot be supplied with range:, which says which bytes to read")
+        end
+
+        return reader(range: range, &:read)
+      end
+
       data = reader { |stream| stream.read(*args) }
       args.first.nil? ? builder.text(data) : data
     end
@@ -1351,6 +1393,21 @@ module IOStreams
 
     def stream_reader(&)
       builder.reader(io_stream, &)
+    end
+
+    # Yields the stream of the supplied range of the bytes that the application reads, see #read, from the source of the
+    # bytes that this stream stores, see #open_ranges, once the streams are checked, before the source is opened, see
+    # `IOStreams::RangePipeline#check`.
+    def range_reader(range, &)
+      pipeline = IOStreams::RangePipeline.new(builder.pipeline, file_name: builder.file_name)
+      pipeline.check
+      open_ranges { |source| pipeline.reader(source, range, display_name: failure_name, &) }
+    end
+
+    # Yields the source of the bytes of the IO of this stream, which reads their ranges, see `IOStreams::IORanges`. Each
+    # path class yields the source of the bytes that its store holds.
+    def open_ranges
+      yield(IOStreams::IORanges.new(io_stream))
     end
 
     # The lines are read in the encoding of the format of the lines, see #lines_format, set with #format or detected from

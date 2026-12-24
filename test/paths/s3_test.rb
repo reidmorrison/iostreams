@@ -2,6 +2,7 @@
 
 require_relative "../test_helper"
 require_relative "../s3_stub"
+require_relative "../range_cases"
 require "logger"
 
 module Paths
@@ -150,6 +151,92 @@ module Paths
             assert_raises(IOStreams::Errors::NotFound) { missing_path.move_to(target) }
             assert_equal "existing", target.read
           end
+        end
+      end
+
+      describe "reading a range" do
+        def range_path(data)
+          path = root_path.join("range_test.bin")
+          path.write(data)
+          path
+        end
+
+        let(:missing_range_path) { root_path.join("range_missing.bin") }
+
+        include RangeCases
+
+        describe "in memory" do
+          before { skip "Checks the requests that the in-memory S3 records" if ENV["S3_BUCKET_NAME"] }
+
+          # Returns [Array<Hash>] the parameters of each get_object request of the path.
+          def get_requests(path)
+            path.client.api_requests.filter_map { |request| request[:params] if request[:operation_name] == :get_object }
+          end
+
+          it "requests only the bytes of the range" do
+            path = range_path("0123456789")
+            path.client.api_requests.clear
+
+            assert_equal "345", path.read(range: 3..5)
+            assert_equal(["bytes=3-5"], get_requests(path).map { |params| params[:range] })
+          end
+
+          it "requests a large range in ranges of 8 MiB, each of the same object" do
+            data = Random.new(42).bytes(IOStreams::Paths::S3::RangeReader::RANGE_SIZE + 100)
+            path = range_path(data)
+            path.client.api_requests.clear
+
+            # Compares digests, so that data that differs is not displayed.
+            assert_equal Digest::SHA256.hexdigest(data.byteslice(50..)), Digest::SHA256.hexdigest(path.read(range: 50..))
+            requests = get_requests(path)
+
+            assert_equal(["bytes=50-8388657", "bytes=8388658-8388707"], requests.map { |params| params[:range] })
+            assert_nil requests.first[:if_match]
+            assert_equal %("#{Digest::MD5.hexdigest(data)}"), requests.last[:if_match]
+          end
+
+          it "raises rather than mix two objects, when the object is replaced while a range is read" do
+            path = range_path(Random.new(42).bytes(IOStreams::Paths::S3::RangeReader::RANGE_SIZE + 100))
+
+            assert_raises(Aws::S3::Errors::PreconditionFailed) do
+              path.reader(range: 0..) do |io|
+                io.read(10)
+                IOStreams.path(path.to_s).write("replaced")
+                io.read
+              end
+            end
+          end
+
+          it "requests the size of the object for a range of no bytes, so that a missing object raises" do
+            path = range_path("0123456789")
+            path.client.api_requests.clear
+
+            assert_equal "", path.read(range: 4...4)
+            assert_equal(["bytes=0-0"], get_requests(path).map { |params| params[:range] })
+          end
+
+          it "makes no request for a range through a stream" do
+            path = root_path.join("range_test.csv.gz")
+            path.client.api_requests.clear
+
+            assert_raises(ArgumentError) { path.read(range: 0..3) }
+            assert_empty path.client.api_requests
+          end
+        end
+
+        it "reads a range of the stored bytes of a compressed object with #raw" do
+          path = root_path.join("range_test.csv.gz")
+          path.write("name\njack\n")
+          stored = IOStreams.path(path.to_s).raw.read
+
+          assert_equal stored.byteslice(2, 6), IOStreams.path(path.to_s).raw.read(range: 2...8)
+        end
+
+        it "raises ArgumentError for the range or part_number option, which already chooses the bytes, before any request" do
+          error = assert_raises(ArgumentError) { IOStreams::Paths::S3.new(missing_range_path.to_s, range: "bytes=0-3").read(range: 0..1) }
+          assert_includes error.message, "cannot be read with the S3 option :range, which already chooses the bytes to read"
+
+          assert_raises(ArgumentError) { IOStreams::Paths::S3.new(missing_range_path.to_s, part_number: 1).read(range: 0..1) }
         end
       end
 
