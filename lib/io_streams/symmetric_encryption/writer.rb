@@ -228,10 +228,10 @@ module IOStreams
       end
 
       # The output stream that the writer gives `SymmetricEncryption::Writer` in place of one without `#flush`, such as
-      # the stream of a zip entry, since the `#flush` of the gem calls the `#flush` of the stream that it writes to
-      # without asking whether it has one, so that `io.flush` raised `NoMethodError` for a `.enc` file within a `.zip`
-      # file. Its `#flush` flushes nothing, as there is nothing below it to flush. Every other request is passed on to the
-      # output stream.
+      # the stream of a format that an application registers, since the `#flush` of the gem calls the `#flush` of the
+      # stream that it writes to without asking whether it has one, so that `io.flush` raised `NoMethodError` for a
+      # `.enc` file within a `.zip` file, whose stream had no `#flush` before IOStreams 3.1. Its `#flush` flushes
+      # nothing, as there is nothing below it to flush. Every other request is passed on to the output stream.
       class Output < SimpleDelegator
         # Returns the output stream itself when it has `#flush`, such as a File, so that the gem writes to it directly,
         # otherwise an Output around it.

@@ -53,14 +53,52 @@ module IOStreams
         @workbook_type  = macro_enabled ? MACRO_ENABLED_WORKBOOK : WORKBOOK
         @shared_strings = SharedStringTable.new if use_shared_strings
         @styles         = CellStyles.new
+        @output_stream  = output_stream
         @zip            = ZipKit::Streamer.new(output_stream)
         @part           = @zip.write_deflated_file(WORKSHEET_PART)
         @worksheet      = WorksheetWriter.new(@part, styles: @styles, shared_strings: @shared_strings,
                                                      date_system: DATE_SYSTEM)
+        @closed         = false
+        @failed         = false
       end
 
-      # Ends the worksheet, writes the other parts, and ends the zip file, without closing the output stream.
+      # Hands the XML of the rows written so far to the part of the worksheet, see `IOStreams::Xlsx::WorksheetWriter#flush`,
+      # which `zip_kit` deflates, writing it a block at a time, as it writes a zip file, see
+      # `IOStreams::Zip::Writer::Stream#flush`, and flushes the output stream, when it has `#flush`. Once the workbook is
+      # closed, only flushes the output stream.
+      def flush
+        unless @closed
+          @worksheet.flush
+          @part.flush if @part.respond_to?(:flush)
+        end
+        @output_stream.flush if @output_stream.respond_to?(:flush)
+      end
+
+      # Ends the worksheet, writes the other parts, and ends the zip file, without closing the output stream. Does
+      # nothing once the workbook is closed, and raises IOError once closing it failed, such as when the output stream
+      # failed, which may have left it without some of its parts, so that it is not kept as a complete workbook, see
+      # `IOStreams::Xlsx::Writer.stream`.
       def close
+        raise(IOError, "The workbook is not complete, since ending it failed") if @failed
+        return if @closed
+
+        @closed = true
+        begin
+          end_workbook
+        rescue Exception # rubocop:disable Lint/RescueException -- whatever stops the end of the workbook
+          @failed = true
+          raise
+        end
+      end
+
+      # Releases what the part being written holds, after a failure, leaving the output that is not a workbook.
+      def abort
+        @part&.release_resources_on_failure!
+      end
+
+      private
+
+      def end_workbook
         @worksheet.close
         @part.close
         @part = nil
@@ -72,13 +110,6 @@ module IOStreams
         write_part("[Content_Types].xml", content_types)
         @zip.close
       end
-
-      # Releases what the part being written holds, after a failure, leaving the output that is not a workbook.
-      def abort
-        @part&.release_resources_on_failure!
-      end
-
-      private
 
       def shared_strings?
         @shared_strings && !@shared_strings.empty?
