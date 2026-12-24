@@ -268,8 +268,8 @@ IOStreams encrypts a file in one of three ways, which its file name chooses:
 
 | You need to | Use |
 |-------------|-----|
-| Encrypt your own files, with keys in KMS or a secrets store | [`.encrypted`](encryption) |
-| Exchange files with a partner who uses PGP keys | [`.pgp`](pgp) |
+| Encrypt files that stay within your organization, with keys in KMS or a secrets store | [`.encrypted`](encryption) |
+| Send files to another organization, or receive files from one | [`.pgp`](pgp) |
 | Read files written by Symmetric Encryption | [`.enc`](extensions#symmetric-encryption) |
 
 See [Choosing encryption](encryption#choosing-encryption) on the Encryption page for which one suits a file. They

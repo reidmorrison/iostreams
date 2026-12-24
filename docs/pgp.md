@@ -12,9 +12,13 @@ description: >-
 * TOC
 {:toc}
 
-IOStreams encrypts, decrypts, signs and verifies PGP files with the `gpg` program of [GnuPG](https://gnupg.org). Name
-the file `.pgp` or `.gpg`, and set the recipient to encrypt it for when writing, and the passphrase of the recipient's
-private key when reading:
+IOStreams encrypts, decrypts, signs and verifies PGP files with the `gpg` program of [GnuPG](https://gnupg.org). PGP
+is recommended for files sent between organizations, such as to and from a partner: each side keeps its own private
+key, and gives the other only its public key. For files that stay within your organization, use
+[`.encrypted`](encryption) instead, see [Choosing encryption](encryption#choosing-encryption).
+
+Name the file `.pgp` or `.gpg`, and set the recipient to encrypt it for when writing, and the passphrase of the
+recipient's private key when reading:
 
 ~~~ruby
 IOStreams.path("example.csv.pgp").option(:pgp, recipient: "receiver@example.org").write("name,login\nJack Jones,jjones\n")
