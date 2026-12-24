@@ -230,6 +230,13 @@ module IOStreams
         keys.frame_key
       end
 
+      # Returns [Integer] the number of bytes of the header in a message: its body and then its tag, after which the frames
+      # of the message start. The body of a header that was read is the bytes that it was read from, since each field
+      # serializes as it was read, which the tag authenticates.
+      def length
+        @body.bytesize + Cipher::TAG_LENGTH
+      end
+
       def inspect
         "#<#{self.class.name} suite=#{suite} frame_length=#{frame_length} context=#{context.to_h.inspect} " \
           "wrapped_keys=#{wrapped_keys.size}>"
