@@ -557,15 +557,19 @@ module Paths
 
           # Serves the bytes of each file in `files` by its path as stored, answering a Range header as a server does,
           # with 206 Partial Content and the range, or 416 Range Not Satisfiable for one that starts at or after the end,
-          # unless it ignores ranges, when it sends the whole file with 200 OK, and 404 for any other path.
-          def start_range_server(ignore_ranges: false, etag: nil)
+          # unless it ignores ranges, when it sends the whole file with 200 OK, and 404 for any other path. With a
+          # `content_encoding`, it sends the bytes as stored with that Content-Encoding, whatever the request accepts,
+          # as S3 does for an object stored with one.
+          def start_range_server(ignore_ranges: false, etag: nil, content_encoding: nil)
             start_server do |path, request|
               data = files[path]
               next TestHTTPServer.response(404) unless data
 
               headers = etag ? {"ETag" => etag} : {}
+              # Of the bytes of the file, not the error of a 416.
+              stored  = content_encoding ? headers.merge("Content-Encoding" => content_encoding) : headers
               range   = request[:headers]["range"]
-              next TestHTTPServer.response(200, body: data, headers: headers) if range.nil? || ignore_ranges
+              next TestHTTPServer.response(200, body: data, headers: stored) if range.nil? || ignore_ranges
 
               first, last = range.delete_prefix("bytes=").split("-", 2).map { |offset| Integer(offset) unless offset.empty? }
               if first >= data.bytesize
@@ -574,7 +578,7 @@ module Paths
 
               last = [last || data.bytesize, data.bytesize - 1].min
               TestHTTPServer.response(206, body:    data.byteslice(first..last),
-                                           headers: headers.merge("Content-Range" => "bytes #{first}-#{last}/#{data.bytesize}"))
+                                           headers: stored.merge("Content-Range" => "bytes #{first}-#{last}/#{data.bytesize}"))
             end
           end
 
@@ -655,6 +659,94 @@ module Paths
               path = IOStreams.path(range_path("0123456789").to_s, maximum_file_size: 5)
 
               assert_raises(IOStreams::Errors::CommunicationsFailure) { path.read(range: 8..9) }
+            end
+          end
+
+          describe "from a server that sends the bytes as stored with their Content-Encoding, as S3 does" do
+            let(:csv) { "a,b\n#{"1,2\n" * 100}" }
+            let(:gzipped) { Zlib.gzip(csv) }
+
+            # Returns [String] the url of a file that the server stores as the supplied data.
+            def stored_url(name, data = gzipped, **options)
+              files["/#{name}"] = data
+              start_range_server(**options) unless @server
+              "#{@server.base_url}/#{name}"
+            end
+
+            def encoded_failure(url, content_encoding = "gzip")
+              "Cannot read a range of #{url}, which the server sent with the Content-Encoding #{content_encoding.inspect}, " \
+                "since a range of an encoded body is not the range of the file that reading the whole file returns. To " \
+                "read a range of the bytes as they are sent, supply headers: {\"Accept-Encoding\" => \"identity\"}"
+            end
+
+            it "raises for a 206 with a Content-Encoding, before the block runs, for a file that reading whole decodes" do
+              url = stored_url("data.csv", content_encoding: "gzip")
+
+              assert_equal csv, IOStreams.path(url).read
+              [0..9, 10.., 3...3].each do |range|
+                called = false
+                error  = assert_raises(IOStreams::Errors::CommunicationsFailure) do
+                  IOStreams.path(url).reader(range: range) { |_io| called = true }
+                end
+                refute called
+                assert_equal encoded_failure(url), error.message
+                refute_kind_of IOStreams::Errors::StorageError, error
+              end
+              assert_equal [nil, "bytes=0-9", "bytes=10-", "bytes=3-3"], ranges_requested
+            end
+
+            it "raises for a Content-Encoding in any case, and one that it cannot decode" do
+              %w[GZIP br].each do |content_encoding|
+                url = stored_url("data.csv", content_encoding: content_encoding)
+
+                error = assert_raises(IOStreams::Errors::CommunicationsFailure) { IOStreams.path(url).read(range: 0..9) }
+                assert_equal encoded_failure(url, content_encoding), error.message
+                @server.shutdown
+                @server = nil
+              end
+            end
+
+            it "raises for a 200 with a Content-Encoding, from a server that ignores the range" do
+              url = stored_url("data", ignore_ranges: true, content_encoding: "gzip")
+
+              error = assert_raises(IOStreams::Errors::CommunicationsFailure) { IOStreams.path(url).read(range: 5..9) }
+              assert_equal encoded_failure(url), error.message
+            end
+
+            it "reads a range of no Content-Encoding, or one that means the body is not encoded" do
+              ["identity", "IDENTITY", " none ", ""].each do |content_encoding|
+                url = stored_url("data.csv", csv, content_encoding: content_encoding)
+
+                assert_equal csv.byteslice(4..9), IOStreams.path(url).read(range: 4..9), content_encoding.inspect
+                @server.shutdown
+                @server = nil
+              end
+            end
+
+            it "reads a range as it is sent with #raw, as the whole file is" do
+              url = stored_url("data.csv", content_encoding: "gzip")
+
+              assert_equal gzipped.byteslice(0..9), IOStreams.path(url).raw.read(range: 0..9)
+              assert_equal gzipped, IOStreams.path(url).raw.read.b
+            end
+
+            it "reads a range of a compressed file as it is sent, as its stream reads the whole file" do
+              url    = stored_url("data.csv.gz", content_encoding: "gzip")
+              ranges = IOStreams.path(url).send(:open_ranges) do |source|
+                [source.size, source.read(IOStreams::ByteRange.new(0, 10)), source.read(IOStreams::ByteRange.new(10))]
+              end
+
+              assert_equal [gzipped.bytesize, gzipped.byteslice(0...10), gzipped.byteslice(10..)], ranges
+              assert_equal gzipped.byteslice(0..9), IOStreams.path(url).raw.read(range: 0..9)
+              assert_equal csv, IOStreams.path(url).read
+            end
+
+            it "reads a range as it is sent with an Accept-Encoding supplied with headers:, as the whole file is" do
+              url  = stored_url("data.csv", content_encoding: "gzip")
+              path = IOStreams.path(url, headers: {"Accept-Encoding" => "identity"})
+
+              assert_equal gzipped.byteslice(0..9), path.read(range: 0..9)
+              assert_equal gzipped, path.read.b
             end
           end
 

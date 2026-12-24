@@ -381,6 +381,15 @@ module IOStreams
       #
       # Raises ArgumentError for a Range supplied with `headers:`, which already chooses the bytes to read, before any
       # request.
+      #
+      # Each request asks for the bytes as they are stored, see #build_request. For a file whose body is decoded when it
+      # is read whole, see #compress_in_transit?, a response that holds bytes of the file with a Content-Encoding, such
+      # as gzip, raises `IOStreams::Errors::CommunicationsFailure` before they are read, see `ContentCoding.check_range`.
+      # Otherwise, such as with #raw, for a compressed or encrypted file, or with an Accept-Encoding supplied with
+      # `headers:`, its Content-Encoding belongs to the file as it is stored, and the range is read as it is sent, as the
+      # whole file is. A 416, for a range that starts at or after the end of the bytes as stored, holds none of the file,
+      # and its headers describe the error rather than the file, so it is read as having no bytes, see `Ranges`, also for
+      # a file stored encoded, whose 416 the server measures against the encoded bytes.
       def open_ranges
         if supplied_header("range")
           raise(ArgumentError, "A range of #{display_name} cannot be read with the Range header supplied with headers:, " \
@@ -389,7 +398,10 @@ module IOStreams
 
         request = lambda do |range_headers, on_response, &each_chunk|
           send_request(Net::HTTP::Get, url, http_redirect_count, range_headers: range_headers) do |response|
-            read_body(response, &each_chunk) if on_response.call(response)
+            next unless on_response.call(response)
+
+            ContentCoding.check_range(response, display_name) if compress_in_transit?
+            read_body(response, &each_chunk)
           end
         end
         yield(Ranges.new(request))

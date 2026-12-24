@@ -918,7 +918,14 @@ answers `#url`, which is `#to_s`, `#username` and `#http_redirect_count`.
 * A zip file or a spreadsheet is copied into a temp file first, since it is read from a file.
 * A range read with `range:`, such as `path.read(range: 0..1023)`, is asked for with a `Range` header, as it is
   stored, and a server that sends the whole file instead is read and discarded up to the range, see
-  [Reading a range of bytes](streams#reading-a-range-of-bytes).
+  [Reading a range of bytes](streams#reading-a-range-of-bytes). A server can send a `Content-Encoding` whatever the
+  request accepts, as S3 does for an object stored with the `Content-Encoding` `gzip`, and then applies the range to
+  the encoded bytes. So for a file that reading whole decodes, such as `data.csv`, a range sent with a
+  `Content-Encoding`, such as `gzip`, raises `IOStreams::Errors::CommunicationsFailure` before the block runs, rather
+  than returning bytes that differ from those of the whole file. A range that starts at or after the end of the bytes
+  as the server stores them still returns `""`, since the server's answer, `416 Range Not Satisfiable`, holds none of
+  the file and does not say how it is encoded. With `#raw`, or with `headers: {"Accept-Encoding" => "identity"}`, the
+  range is read as it is sent, as the whole file is.
 * A file that is neither compressed nor encrypted, such as `data.csv`, is compressed while it is sent, when the server
   can: the request accepts `gzip`, and IOStreams decompresses the response as the block reads it. A compressed or
   encrypted file, such as `data.csv.gz`, and a file read with `#raw`, are requested as they are stored, as is a file
