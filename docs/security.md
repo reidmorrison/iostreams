@@ -278,6 +278,9 @@ differ in what they detect when a file was changed:
 * **`.encrypted`** authenticates each frame of the file before it hands on the frame's plaintext, so a frame that was
   changed, moved or removed, or a file that was cut short, raises `IOStreams::Errors::StreamFailure` before any
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
+  It detects a change made by anyone without a key of the file, but not one made by a reader: whoever can read a
+  file holds its data key, and so can change it, even a role that may only decrypt with an AWS KMS key, see
+  [AWS KMS keyrings](encryption#aws-kms-keyrings).
   The signature of a signed file, which the AWS Encryption SDKs write by default, can only be checked once the whole
   file has been read, as with PGP, see [Signed files](encryption#signed-files).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
