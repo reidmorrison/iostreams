@@ -12,9 +12,13 @@ description: >-
 * TOC
 {:toc}
 
-IOStreams encrypts, decrypts, signs and verifies PGP files with the `gpg` program of [GnuPG](https://gnupg.org). Name
-the file `.pgp` or `.gpg`, and set the recipient to encrypt it for when writing, and the passphrase of the recipient's
-private key when reading:
+IOStreams encrypts, decrypts, signs and verifies PGP files with the `gpg` program of [GnuPG](https://gnupg.org). PGP
+is recommended for files sent between organizations, such as to and from a partner: each side keeps its own private
+key, and gives the other only its public key. For files that stay within your organization, use
+[`.encrypted`](encryption) instead, see [Choosing encryption](encryption#choosing-encryption).
+
+Name the file `.pgp` or `.gpg`, and set the recipient to encrypt it for when writing, and the passphrase of the
+recipient's private key when reading:
 
 ~~~ruby
 IOStreams.path("example.csv.pgp").option(:pgp, recipient: "receiver@example.org").write("name,login\nJack Jones,jjones\n")
@@ -187,10 +191,33 @@ IOStreams.path("sample/example.csv.pgp").option(:pgp, passphrase: "receiver_pass
 # => "name,login\nJack Jones,jjones\nJill Smith,jsmith\n"
 ~~~
 
+A real receiver, such as a partner, has a keyring of their own, so give them the sender's public key once, before the
+first file. It is the text that `IOStreams::Pgp.export` returns, which is safe to send by email, since it is public:
+
+~~~ruby
+IOStreams::Pgp.export(email: "sender@example.org")
+# => "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQINBG..."
+~~~
+
+Also give them the key's fingerprint by another channel, such as a phone call, so that they can check that the key
+they received is yours, and not one that someone else made with your email address. It is the `key_id` that
+`IOStreams::Pgp.list_keys(email: "sender@example.org")` returns. Ask them to check your signature on every file, see
+[Check who signed the file](#check-who-signed-the-file).
+
+A receiver without the sender's public key cannot check the signature, and IOStreams has no option to skip the check.
+When the receiver supplies the `signer`, reading raises `IOStreams::Pgp::Failure` before any of the file is read, with
+`No PGP key found for the signer: sender@example.org`. Without it, IOStreams raises `IOStreams::Pgp::Failure`, tagged as
+`IOStreams::Errors::MissingKey`, with gpg's message `Can't check signature: No public key`, but only once gpg has read
+the whole file, so a block that reads it has already processed its data, unless `verify_first` is supplied, see
+[Verifying a file before processing it](#verifying-a-file-before-processing-it). gpg on its own also writes the data,
+but warns that it could not check the signature, and exits with an error.
+
 ### Check who signed the file
 
-On its own, gpg accepts a file that is not signed, or that is signed by any key in the keyring. To require that the
-file was signed by the sender, supply the `signer` when reading too:
+Check who signed every file that you receive. Anyone can encrypt a file for you, since your public key is public, so
+only the sender's signature shows that the file came from the sender, and not from someone else. On its own, gpg
+accepts a file that is not signed, or that is signed by any key in the keyring. To require that the file was signed by
+the sender, supply the `signer` when reading too:
 
 ~~~ruby
 IOStreams.path("sample/example.csv.pgp").option(:pgp, passphrase: "receiver_passphrase", signer: "sender@example.org").read
