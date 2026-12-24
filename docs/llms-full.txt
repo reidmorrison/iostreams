@@ -7098,7 +7098,8 @@ rescued the failure, so that the file that is not complete is not kept. The stre
 after the failure, though `io.closed?` can stay false. It raises `IOError`, unless the gem below raises first, as
 before: on MRI the `Zlib::GzipFile::Error` of the gzip data once ending it failed, or for a write or flush of a
 compressed `.enc` file once that data has ended, and the `Bzip2::FFI::Error::SequenceError` of bzip2-ffi for a write or
-flush of a `.bz2` file, and for the end of the block when the failure came once it had ended its data. The block need
+flush of a `.bz2` file, and for the end of the block when the failure came once it had ended its data. When the
+block does not rescue the failure, the write raises it, such as `Errno::ENOSPC`, for every stream. The block need
 not close the stream, since each stream ends its data once the block returns:
 
 ~~~ruby

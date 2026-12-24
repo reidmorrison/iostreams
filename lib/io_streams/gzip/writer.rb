@@ -183,9 +183,15 @@ module IOStreams
         # Discards what is written from now on, see `IOStreams::AbortableOutput`, and ends the gzip data, unless #close
         # ended it, so that the gem lets go of what it holds, once the block raises, or its thread is killed, since what
         # was written is not complete, so that the output does not look like a complete file of it.
+        #
+        # Nor once #close failed to end it, see #close, so that the exception of the block, such as the `Errno::ENOSPC`
+        # of that #close, is raised, rather than what the gem raises for ending the data again, see #check_failure: on
+        # MRI its `Zlib::GzipFile::Error`. The gem has nothing left to let go of then: on MRI it lets go of its zlib
+        # stream when ending the data fails, and on JRuby it holds only Java objects, which are garbage collected, and
+        # ending the data again would only write the rest of it where it is discarded.
         def abandon
           @output.discard
-          __getobj__.finish unless closed?
+          __getobj__.finish unless closed? || @failed
         end
 
         # Raises once #close failed to end the gzip data, see #close, so that the stream takes no more, and the writer

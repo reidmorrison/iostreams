@@ -588,6 +588,38 @@ class StreamIOTest < Minitest::Test
           assert_match(/is not complete/, error.message) unless gem_raises
         end
 
+        # Rather than an exception that the stream raises as the writer abandons the data, which would hold that of the
+        # block only as its cause, as the gems that write `.gz` and `.bz2`, and compress `.enc`, raised for ending the
+        # data again, see `IOStreams::Gzip::Writer::Stream#abandon`.
+        it "raises the exception of the block when #close failed and the block did not rescue it, leaving the output " \
+           "stream open, for the #{name.inspect} stream" do
+          output = Class.new(StringIO) do
+            attr_accessor :failing
+
+            def write(*)
+              raise(Errno::ENOSPC) if failing
+
+              super
+            end
+          end.new(+"".b)
+          raised = nil
+          error  = assert_raises(Errno::ENOSPC) do
+            IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+              io.puts("id,name")
+              output.failing = true
+              begin
+                io.close
+              rescue Errno::ENOSPC => e
+                raised = e
+                raise
+              end
+            end
+          end
+
+          assert_same raised, error
+          refute_predicate output, :closed?
+        end
+
         it "closes within a stream that has no #flush, such as that of a format of the application, for the " \
            "#{name.inspect} stream" do
           Dir.mktmpdir do |dir|

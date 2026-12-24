@@ -346,6 +346,53 @@ class GzipWriterTest < Minitest::Test
             refute_path_exists file_name
           end
         end
+
+        # Rather than the `Zlib::GzipFile::Error` that MRI's gem raises for ending the gzip data again once the block
+        # raised, whose cause was the exception of the block, see `IOStreams::Gzip::Writer::Stream#abandon`.
+        it "raises the exception of the block when the block does not rescue the failure, leaving the output stream open" do
+          raised = nil
+          error  = assert_raises(Errno::ENOSPC) do
+            IOStreams.stream(output).stream(:gz).writer do |io|
+              io.write(data)
+              output.failing = true
+              begin
+                io.close
+              rescue Errno::ENOSPC => e
+                raised = e
+                raise
+              end
+            end
+          end
+
+          assert_same raised, error
+          refute_predicate output, :closed?
+        end
+
+        it "keeps no file of a path when the block does not rescue the failure" do
+          Dir.mktmpdir do |dir|
+            file_name = File.join(dir, "people.csv.gz")
+            failing   = false
+            open      = File.method(:open)
+            # The file of the path raises Errno::ENOSPC from #write while `failing`.
+            opener    = lambda do |*args, **options|
+              open.call(*args, **options).tap do |file|
+                file.define_singleton_method(:write) { |*objects| failing ? raise(Errno::ENOSPC) : super(*objects) }
+              end
+            end
+
+            File.stub(:open, opener) do
+              assert_raises(Errno::ENOSPC) do
+                IOStreams.path(file_name).writer do |io|
+                  io.write(data)
+                  failing = true
+                  io.close
+                end
+              end
+            end
+
+            refute_path_exists file_name
+          end
+        end
       end
     end
 

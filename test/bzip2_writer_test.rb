@@ -243,6 +243,58 @@ class Bzip2WriterTest < Minitest::Test
           refute_path_exists file_name
         end
       end
+
+      # Rather than what the gem raises when it cannot end the bzip2 data again once the block raised, whose cause was
+      # the exception of the block, see `IOStreams::Bzip2::Writer::Stream#abandon`: its `Bzip2::FFI::Error::SequenceError`
+      # when it had ended the data, as it does a few bytes, before the output stream failed. Also when the output stream
+      # failed part way through the data, which the gem could end again.
+      [["once the gem had ended the data", 8], ["part way through the data", 200_000]].each do |where, size|
+        it "raises the exception of the block when the block does not rescue a failure #{where}, leaving the output " \
+           "stream open" do
+          raised = nil
+          error  = assert_raises(Errno::ENOSPC) do
+            IOStreams.stream(output).stream(:bz2).writer do |io|
+              io.write(data.byteslice(0, size))
+              output.failing = true
+              begin
+                io.close
+              rescue Errno::ENOSPC => e
+                raised = e
+                raise
+              end
+            end
+          end
+
+          assert_same raised, error
+          refute_predicate output, :closed?
+        end
+      end
+
+      it "keeps no file of a path when the block does not rescue the failure" do
+        Dir.mktmpdir do |dir|
+          file_name = File.join(dir, "people.csv.bz2")
+          failing   = false
+          open      = File.method(:open)
+          # The file of the path raises Errno::ENOSPC from #write while `failing`.
+          opener    = lambda do |*args, **options|
+            open.call(*args, **options).tap do |file|
+              file.define_singleton_method(:write) { |*objects| failing ? raise(Errno::ENOSPC) : super(*objects) }
+            end
+          end
+
+          File.stub(:open, opener) do
+            assert_raises(Errno::ENOSPC) do
+              IOStreams.path(file_name).writer do |io|
+                io.puts("id,name")
+                failing = true
+                io.close
+              end
+            end
+          end
+
+          refute_path_exists file_name
+        end
+      end
     end
 
     describe ".check" do
