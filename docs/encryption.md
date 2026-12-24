@@ -609,11 +609,11 @@ so that other readers accept it. With a raw AES or Symmetric Encryption keyring,
 wrap one, so a signature adds nothing.
 
 The signature covers the whole file, so it can be verified only once the whole file has been read. Each frame is still
-authenticated by the data key before its plaintext is handed on, so a change to any frame raises before its plaintext
-is read. A file whose signature does not verify, however, raises only once the plaintext of every frame but the final
-one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the final frame is handed
-on only once the signature verifies. To process a signed file only once its signature verifies, read it once before
-processing it, or process it within a database transaction.
+authenticated by the data key before its plaintext is handed on, so a change to any frame by anyone without the data key
+raises before its plaintext is read. A file whose signature does not verify, however, raises only once the plaintext of
+every frame but the final one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the
+final frame is handed on only once the signature verifies. To process a signed file only once its signature verifies,
+read it once before processing it, or process it within a database transaction.
 
 Verifying the signature hashes the whole file with SHA-384, which takes longer than decrypting it: a signed file reads
 at about a third of the speed of an unsigned one on MRI, and about half on JRuby. IOStreams writes only unsigned files.

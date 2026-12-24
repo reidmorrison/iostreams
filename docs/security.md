@@ -280,9 +280,9 @@ differ in what they detect when a file was changed:
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
   It detects a change made by anyone without a key of the file, but not one made by a reader: whoever can read a
   file holds its data key, and so can change it, even a role that may only decrypt with an AWS KMS key, see
-  [AWS KMS keyrings](encryption#aws-kms-keyrings).
-  The signature of a signed file, which the AWS Encryption SDKs write by default, can only be checked once the whole
-  file has been read, as with PGP, see [Signed files](encryption#signed-files).
+  [AWS KMS keyrings](encryption#aws-kms-keyrings). The signature of a signed file, which the AWS Encryption SDKs
+  write by default, also detects a reader's change, but can only be checked once the whole file has been read, as
+  with PGP, and a range of the file does not check it, see [Signed files](encryption#signed-files).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
 * **`.enc` is authenticated only by Symmetric Encryption 5, with an authenticated cipher.** Symmetric Encryption 4,
   up to 4.6.0, writes no MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only

@@ -204,10 +204,13 @@ they received is yours, and not one that someone else made with your email addre
 `IOStreams::Pgp.list_keys(email: "sender@example.org")` returns. Ask them to check your signature on every file, see
 [Check who signed the file](#check-who-signed-the-file).
 
-A receiver without the sender's public key cannot check the signature. IOStreams then does not read the file: it raises
-`IOStreams::Pgp::Failure`, tagged as `IOStreams::Errors::MissingKey`, with gpg's message
-`Can't check signature: No public key`, and has no option to skip the check. gpg on its own still writes the data, but
-warns that it could not check the signature, and exits with an error.
+A receiver without the sender's public key cannot check the signature, and IOStreams has no option to skip the check.
+When the receiver supplies the `signer`, reading raises `IOStreams::Pgp::Failure` before any of the file is read, with
+`No PGP key found for the signer: sender@example.org`. Without it, IOStreams raises `IOStreams::Pgp::Failure`, tagged as
+`IOStreams::Errors::MissingKey`, with gpg's message `Can't check signature: No public key`, but only once gpg has read
+the whole file, so a block that reads it has already processed its data, unless `verify_first` is supplied, see
+[Verifying a file before processing it](#verifying-a-file-before-processing-it). gpg on its own also writes the data,
+but warns that it could not check the signature, and exits with an error.
 
 ### Check who signed the file
 
