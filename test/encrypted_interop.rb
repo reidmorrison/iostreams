@@ -4,11 +4,12 @@ require "fileutils"
 require "json"
 
 # Checks `.encrypted` against Python's aws-encryption-sdk (Apache License 2.0) in both directions, with a raw AES key:
-# Python encrypts messages of sizes around its frame boundaries, in the unsigned suite 0x0478 and the signed suite
-# 0x0578, then IOStreams reads them, and writes its own, in frame lengths that include 1000, which Python's writer
-# refuses, as it is not a multiple of 128, and Python then decrypts them. Each side also raises for the other's message
-# cut short at a frame and for one with a flipped bit. It needs Python 3, so it runs on demand, before each release,
-# rather than in CI:
+# Python encrypts messages of sizes around its frame boundaries, in the unsigned suite 0x0478, the signed suite 0x0578,
+# and its default suite, which is the signed one, then IOStreams reads them, verifying the signature of those that are
+# signed, and writes its own, in frame lengths that include 1000, which Python's writer refuses, as it is not a multiple
+# of 128, and Python then decrypts them. Each side also raises for the other's message cut short at a frame and for one
+# with a flipped bit, and IOStreams for a signed message with a flipped bit in its signature or the length of it, without
+# its footer, or with a byte after it. It needs Python 3, so it runs on demand, before each release, rather than in CI:
 #
 #   bundle exec rake encrypted_interop
 #
@@ -42,6 +43,9 @@ module EncryptedInterop
 
   # The bytes in a final frame besides its plaintext: its marker, sequence number, IV, length and tag.
   FINAL_FRAME_OVERHEAD = 4 + 4 + 12 + 4 + 16
+
+  # The suites that Python writes: the unsigned one, the signed one, and its default, which must be the signed one.
+  PYTHON_SUITES = %w[unsigned signed default].freeze
 
   # Runs the check. Returns [true|false] whether every check passed.
   def self.passed?
@@ -77,35 +81,60 @@ module EncryptedInterop
     Array.new(size) { |i| ((i * 7) + 3) % 256 }.pack("C*")
   end
 
-  # Returns [Array<String>] the failures of reading the messages that Python wrote: those of the unsigned suite must
-  # decrypt to their plaintext, and those of the signed suite raise Corrupt naming it.
+  # Returns [Array<String>] the failures of reading the messages that Python wrote, each of which must decrypt to its
+  # plaintext, those of its default suite being signed.
   def self.read_python(dir, keyring)
-    PYTHON_SIZES.flat_map do |size|
-      unsigned = "py_unsigned_#{size}.encrypted"
-      signed   = "py_signed_#{size}.encrypted"
-      plaintext = read(IOStreams.path(dir, unsigned), keyring)
-      puts "#{RUBY_ENGINE} read #{unsigned}: #{plaintext == sample(size) ? 'ok' : 'other plaintext'}"
-      failures = plaintext == sample(size) ? [] : ["#{unsigned} decrypted to other plaintext"]
-      failures + expect_corrupt(IOStreams.path(dir, signed), keyring, "#{RUBY_ENGINE} read #{signed}", "0x0578")
+    PYTHON_SIZES.product(PYTHON_SUITES).flat_map do |size, suite|
+      name      = "py_#{suite}_#{size}.encrypted"
+      plaintext = read(IOStreams.path(dir, name), keyring)
+      signed    = File.open(File.join(dir, name), "rb") { |file| IOStreams::Encrypted::Header.read(file).suite.signed? }
+      puts "#{RUBY_ENGINE} read #{name}: #{plaintext == sample(size) ? 'ok' : 'other plaintext'}#{', signed' if signed}"
+      failures = plaintext == sample(size) ? [] : ["#{name} decrypted to other plaintext"]
+      failures << "#{name} is not signed" if suite != "unsigned" && !signed
+      failures
     rescue StandardError => e
-      ["#{unsigned}: #{e.class}: #{e.message}"]
+      ["#{name}: #{e.class}: #{e.message}"]
     end
   end
 
-  # Returns [Array<String>] the failures of reading a message that Python wrote, cut short at a frame and with a
-  # flipped bit, each of which must raise Corrupt.
+  # Returns [Array<String>] the failures of reading a message that Python wrote, unsigned or signed, cut short at a
+  # frame or with a flipped bit, and a signed one with a flipped bit in its signature or the length of it, without its
+  # footer, or with a byte after it, each of which must raise Corrupt.
   def self.reject_python(dir, keyring)
-    message = File.binread(File.join(dir, "py_unsigned_10000.encrypted"))
-    final   = 10_000 % PYTHON_FRAME_LENGTH
-    damaged = {
-      "cut short at a frame" => message.byteslice(0, message.bytesize - FINAL_FRAME_OVERHEAD - final),
-      "with a flipped bit"   => flip(message)
-    }
-    damaged.flat_map do |damage, bytes|
-      name = "py_unsigned_10000 #{damage.tr(' ', '_')}.encrypted"
-      File.binwrite(File.join(dir, name), bytes)
-      expect_corrupt(IOStreams.path(dir, name), keyring, "#{RUBY_ENGINE} read py_unsigned_10000 #{damage}")
+    final = 10_000 % PYTHON_FRAME_LENGTH
+    %w[unsigned signed].flat_map do |suite|
+      message = File.binread(File.join(dir, "py_#{suite}_10000.encrypted"))
+      footer  = suite == "signed" ? footer_size(message) : 0
+      damaged = {
+        "cut short at a frame" => message.byteslice(0, message.bytesize - footer - FINAL_FRAME_OVERHEAD - final),
+        "with a flipped bit"   => flip(message)
+      }
+      damaged.merge!(damaged_footers(message, footer)) if suite == "signed"
+      damaged.flat_map do |damage, bytes|
+        name = "py_#{suite}_10000 #{damage.tr(' ', '_')}.encrypted"
+        File.binwrite(File.join(dir, name), bytes)
+        expect_corrupt(IOStreams.path(dir, name), keyring, "#{RUBY_ENGINE} read py_#{suite}_10000 #{damage}")
+      end
     end
+  end
+
+  # Returns [Hash<String, String>] copies of the signed message whose footer, of the supplied size, was changed.
+  def self.damaged_footers(message, footer)
+    {
+      "with a flipped bit in its signature"        => flip(message, message.bytesize - 10),
+      "with a flipped bit in its signature length" => flip(message, message.bytesize - footer + 1),
+      "without its footer"                         => message.byteslice(0, message.bytesize - footer),
+      "with a byte after its footer"               => "#{message}\0".b
+    }
+  end
+
+  # Returns [Integer] the number of bytes of the footer that ends the signed message: the length of its signature, in
+  # 2 bytes, then the signature, the DER of an ECDSA signature of P-384, of up to 104 bytes.
+  def self.footer_size(message)
+    size = (8..104).find { |length| message.byteslice(-length - 2, 2).unpack1("n") == length }
+    raise("The signed message ends without a footer") unless size
+
+    size + 2
   end
 
   # Writes a message for each frame length and size, and a damaged copy of one, then lists them in written.json for
@@ -146,9 +175,9 @@ module EncryptedInterop
     text.nil? || e.message.include?(text) ? [] : ["#{label}: #{e.message}"]
   end
 
-  # Returns [String] a copy of the message with one bit flipped, in the middle of its frames.
-  def self.flip(message)
-    message.dup.tap { |bytes| bytes.setbyte(bytes.bytesize / 2, bytes.getbyte(bytes.bytesize / 2) ^ 1) }
+  # Returns [String] a copy of the message with one bit flipped, by default in the middle of its frames.
+  def self.flip(message, offset = message.bytesize / 2)
+    message.dup.tap { |bytes| bytes.setbyte(offset, bytes.getbyte(offset) ^ 1) }
   end
 
   # Runs the Python side. Returns [true|false] whether it succeeded.

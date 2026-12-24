@@ -493,7 +493,8 @@ tenant's file, or an older copy of the same file. Requiring the pairs that a fil
 date, rejects a file that was swapped.
 
 Keys that start with `aws-crypto-` are reserved for the AWS Encryption SDK, so writing with one raises
-`ArgumentError`.
+`ArgumentError`. A [signed file](#signed-files) holds its public key under `aws-crypto-public-key`, which the `context`
+option can require when reading, as any other pair, so that only the file signed with that key is read.
 
 ## Other languages and the AWS Encryption CLI
 
@@ -508,16 +509,40 @@ example of decrypting and encrypting `.encrypted` files in Python. IOStreams is 
 not endorse it.
 
 IOStreams writes the unsigned algorithm suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY` (0x0478), which every SDK reads.
-The SDKs and the [AWS Encryption CLI](https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/crypto-cli.html)
-write the signed suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384` (0x0578) by default, which IOStreams does not
-read yet, so have a program that writes files for IOStreams choose the unsigned suite: in the CLI with
-`--algorithm AES_256_GCM_HKDF_SHA512_COMMIT_KEY`, or in an SDK with its algorithm suite setting. The CLI names the
-files that it encrypts `.encrypted` by default, so IOStreams reads such a file by its name, with a keyring that
-unwraps its data key. The CLI's `--decrypt-unsigned` mode, which accepts only unsigned files, decrypts the files that
-IOStreams writes.
+It reads both that suite and the signed suite `AES_256_GCM_HKDF_SHA512_COMMIT_KEY_ECDSA_P384` (0x0578), which the SDKs
+and the [AWS Encryption CLI](https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/crypto-cli.html) write
+by default, verifying its signature, see [Signed files](#signed-files). The CLI names the files that it encrypts
+`.encrypted` by default, so IOStreams reads such a file by its name, with a keyring that unwraps its data key. The
+CLI's `--decrypt-unsigned` mode, which accepts only unsigned files, decrypts the files that IOStreams writes.
 
 The SDKs write frames of 4 KiB by default, where IOStreams writes 64 KiB, which encrypts faster. Every reader of the
 format reads a file of any frame length.
+
+### Signed files
+
+A file in the signed suite also holds an ECDSA signature, with the curve P-384 and SHA-384, over the whole file. Its
+writer made a key pair for that one file, put the public key in the file's encryption context, under the key
+`aws-crypto-public-key`, signed the file, and discarded the private key. IOStreams verifies the signature with that
+public key, and raises `IOStreams::Errors::Corrupt` when it does not verify, when the footer that holds it, after the
+final frame, is missing or cut short, or when the public key is missing or not valid, see [Failures](#failures).
+
+The signature matters only when a wrapping key separates the programs that read files from those that write them, as
+the permissions of an AWS KMS key can: the public key is part of the KMS encryption context, so a role that may only
+`kms:Decrypt` can read a file, but cannot write one that verifies. Without a signature, anyone who can read a file can
+also write one that other readers accept. With a raw AES or Symmetric Encryption keyring, whoever can unwrap a data
+key can also wrap one, so a signature adds nothing.
+
+The signature covers the whole file, so it can be verified only once the whole file has been read. Each frame is still
+authenticated by the data key before its plaintext is handed on, so a change to any frame raises before its plaintext
+is read. A file whose signature does not verify, however, raises only once the plaintext of every frame but the final
+one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the final frame is handed
+on only once the signature verifies. To process a signed file only once its signature verifies, read it once before
+processing it, or process it within a database transaction.
+
+Verifying the signature hashes the whole file with SHA-384, which takes longer than decrypting it: a signed file reads
+at about a third of the speed of an unsigned one on MRI, and about half on JRuby. IOStreams writes only unsigned files.
+To have the CLI or an SDK write unsigned files too, choose the unsigned suite: in the CLI with
+`--algorithm AES_256_GCM_HKDF_SHA512_COMMIT_KEY`, or in an SDK with its algorithm suite setting.
 
 ## Why AES-GCM
 
@@ -544,7 +569,7 @@ file, or hand on plaintext that it had not checked yet. So the format adds:
 | Protects | Does not protect |
 |----------|------------------|
 | A file's contents at rest and in transit, from anyone without a key that unwraps its data key | The file's name, its size to within a frame, and its timestamps |
-| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since files are not signed: anyone who can read a file can also write one |
+| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since IOStreams writes files that are not signed: anyone who can read one can also write one, see [Signed files](#signed-files) |
 | One plaintext per file, by key commitment | Plaintext in memory, in the temp files of zip, xlsx and Parquet, or wherever your application puts it |
 | | A file swapped for another one under the same key, unless the encryption context binds it, such as a tenant or date pair that the reader requires, see [Encryption context](#encryption-context) |
 
@@ -554,7 +579,8 @@ data of their choosing, see [Symmetric Encryption keyrings](#symmetric-encryptio
 
 AES-256 holds up against a quantum computer, which roughly halves the strength of a symmetric key, leaving about 128
 bits. A raw AES keyring never sends a key anywhere, so how a file travels to its store does not matter once it is
-encrypted.
+encrypted. The ECDSA P-384 signature of a [signed file](#signed-files) does not hold up: a quantum computer could forge
+it, so it is no lasting proof of who wrote a file, while the file's encryption is unaffected.
 
 An AWS KMS keyring is only as safe from a quantum computer as Ruby's TLS, since the data key crosses TLS in clear: the
 keyring sends it to KMS to encrypt it, and KMS returns it to decrypt it. Traffic recorded now could be decrypted later,
@@ -594,14 +620,17 @@ Reading a file that cannot be read raises `IOStreams::Errors::StreamFailure`, ta
   that the credentials may not use.
 
 * **`IOStreams::Errors::Corrupt`:** the file was changed, damaged or cut short, or more data follows its final frame,
-  or it is not an `.encrypted` file at all, or its encryption context lacks a pair that the `context` option requires.
-  So does a file in a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578,
-  content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys, which IOStreams refuses
-  so that a hostile header cannot make it allocate gigabytes.
+  or the footer of a signed file, or it is not an `.encrypted` file at all, or its encryption context lacks a pair that
+  the `context` option requires. So does a [signed file](#signed-files) whose signature does not verify, whose
+  footer is missing or cut short, or whose encryption context lacks a valid public key, and a file that is not signed
+  but whose context holds a public key. So does a file in a part of the format that IOStreams does not read: version 1
+  of the format, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys, which
+  IOStreams refuses so that a hostile header cannot make it allocate gigabytes.
 
 Each frame is checked before its plaintext is handed on, so a damaged frame raises before any of its plaintext is
-read, while the frames before it have been read already, as with any other stream. To process a file only when the
-whole of it reads, read it once before processing it, or process it within a database transaction.
+read, while the frames before it have been read already, as with any other stream. The signature of a signed file is
+checked once the whole file has been read, before the plaintext of its final frame is handed on. To process a file
+only when the whole of it reads, read it once before processing it, or process it within a database transaction.
 
 Writing never leaves a file that a reader accepts unless the write finished: an exception raised within the block
 discards the file, and data written to an IO that you supply lacks its final frame, so reading it raises `Corrupt`.
