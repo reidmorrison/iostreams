@@ -428,8 +428,14 @@ below, nor an IO that you supply, which belong to you. It returns nil, as `IO#cl
 stream is closed. A write after it raises, as it does to a closed IO. `io.closed?` says whether the stream is closed.
 When ending the data fails, such as when the disk is full, the stream of a `.zst`, `.zip`, `.xlsx`, `.xlsm` or
 `.encrypted` file is closed all the same, as an IO is, and the write raises once the block returns, even if the block
-rescued the failure, so that the file that is not complete is not kept. The block need not close the stream, since
-each stream ends its data once the block returns:
+rescued the failure, so that the file that is not complete is not kept. The stream of a `.gz` or `.bz2` file, or of a
+`.enc` file written with symmetric-encryption 4, raises once the block returns too, and for a write, flush or close
+after the failure, though `io.closed?` can stay false. It raises `IOError`, unless the gem below raises first, as
+before: on MRI the `Zlib::GzipFile::Error` of the gzip data once ending it failed, or for a write or flush of a
+compressed `.enc` file once that data has ended, and the `Bzip2::FFI::Error::SequenceError` of bzip2-ffi for a write or
+flush of a `.bz2` file, and for the end of the block when the failure came once it had ended its data. When the
+block does not rescue the failure, the write raises it, such as `Errno::ENOSPC`, for every stream. The block need
+not close the stream, since each stream ends its data once the block returns:
 
 ~~~ruby
 IOStreams.path("people.csv.zst").writer do |io|

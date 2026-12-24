@@ -252,6 +252,148 @@ class GzipWriterTest < Minitest::Test
           end
         end
       end
+
+      # The gzip data is not complete once #close failed to end it, such as for a full disk, so that the writer raises
+      # once the block returns, even when the block rescued the failure, and a path keeps no file. On MRI the gem raises
+      # `Zlib::GzipFile::Error` for every request then, as IOStreams 3.0 did; on JRuby the stream raises IOError, since
+      # the gem would end the data again, writing the rest of it after what the output stream failed to write.
+      describe "once #close failed" do
+        let :failed_error do
+          defined?(JRuby) ? IOError : Zlib::GzipFile::Error
+        end
+
+        let :failed_message do
+          defined?(JRuby) ? "The gzip data is not complete, since ending it with #close failed" : "closed gzip stream"
+        end
+
+        # An output stream that raises Errno::ENOSPC from #write while `failing`, as a full disk does.
+        let :output do
+          Class.new(StringIO) do
+            attr_accessor :failing
+
+            def write(*)
+              raise(Errno::ENOSPC) if failing
+
+              super
+            end
+          end.new(+"".b)
+        end
+
+        # More than the gem holds back, so that it has written some of the gzip data before #close.
+        let :data do
+          Random.new(42).bytes(200_000)
+        end
+
+        it "raises once the block returns, though the block rescued the failure, writing nothing more" do
+          written = nil
+          error   = assert_raises(failed_error) do
+            IOStreams.stream(output).stream(:gz).writer do |io|
+              io.write(data)
+              output.failing = true
+              assert_raises(Errno::ENOSPC) { io.close }
+              output.failing = false
+              written = output.string.dup
+            end
+          end
+
+          assert_equal failed_message, error.message
+          assert_equal written, output.string
+        end
+
+        it "takes no more, writing nothing more" do
+          assert_raises(failed_error) do
+            IOStreams.stream(output).stream(:gz).writer do |io|
+              io.write(data)
+              output.failing = true
+              assert_raises(Errno::ENOSPC) { io.close }
+              output.failing = false
+              written = output.string.dup
+
+              refute_predicate io, :closed?
+              requests = [-> { io.write("a") }, -> { io.puts("a") }, -> { io.putc("a") }, -> { io.flush }, -> { io.close },
+                          -> { io.finish }]
+
+              requests.each { |request| assert_equal failed_message, assert_raises(failed_error, &request).message }
+              assert_equal written, output.string
+            end
+          end
+        end
+
+        it "keeps no file of a path" do
+          Dir.mktmpdir do |dir|
+            file_name = File.join(dir, "people.csv.gz")
+            failing   = false
+            open      = File.method(:open)
+            # The file of the path raises Errno::ENOSPC from #write while `failing`.
+            opener    = lambda do |*args, **options|
+              open.call(*args, **options).tap do |file|
+                file.define_singleton_method(:write) { |*objects| failing ? raise(Errno::ENOSPC) : super(*objects) }
+              end
+            end
+
+            error = File.stub(:open, opener) do
+              assert_raises(failed_error) do
+                IOStreams.path(file_name).writer do |io|
+                  io.write(data)
+                  failing = true
+                  assert_raises(Errno::ENOSPC) { io.close }
+                  failing = false
+                end
+              end
+            end
+
+            assert_equal failed_message, error.message
+            refute_path_exists file_name
+          end
+        end
+
+        # Rather than the `Zlib::GzipFile::Error` that MRI's gem raises for ending the gzip data again once the block
+        # raised, whose cause was the exception of the block, see `IOStreams::Gzip::Writer::Stream#abandon`.
+        it "raises the exception of the block when the block does not rescue the failure, leaving the output stream open" do
+          raised = nil
+          error  = assert_raises(Errno::ENOSPC) do
+            IOStreams.stream(output).stream(:gz).writer do |io|
+              io.write(data)
+              output.failing = true
+              begin
+                io.close
+              rescue Errno::ENOSPC => e
+                raised = e
+                raise
+              end
+            end
+          end
+
+          assert_same raised, error
+          refute_predicate output, :closed?
+        end
+
+        it "keeps no file of a path when the block does not rescue the failure" do
+          Dir.mktmpdir do |dir|
+            file_name = File.join(dir, "people.csv.gz")
+            failing   = false
+            open      = File.method(:open)
+            # The file of the path raises Errno::ENOSPC from #write while `failing`.
+            opener    = lambda do |*args, **options|
+              open.call(*args, **options).tap do |file|
+                file.define_singleton_method(:write) { |*objects| failing ? raise(Errno::ENOSPC) : super(*objects) }
+              end
+            end
+
+            File.stub(:open, opener) do
+              assert_raises(Errno::ENOSPC) do
+                IOStreams.path(file_name).writer do |io|
+                  io.write(data)
+                  failing = true
+                  io.close
+                end
+              end
+            end
+
+            refute_path_exists file_name
+          end
+        end
+      end
     end
 
     describe ".check" do

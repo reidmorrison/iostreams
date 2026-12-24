@@ -153,6 +153,150 @@ class Bzip2WriterTest < Minitest::Test
       end
     end
 
+    # The bzip2 data is not complete once #close failed to end it, such as for a full disk, so that the writer raises once
+    # the block returns, even when the block rescued the failure, and a path keeps no file, rather than end the data
+    # again, which the gem does as though nothing had failed, writing the rest of it after what the output stream failed
+    # to write. test/stream_io_test.rb checks that the gem's `Bzip2::FFI::Error::SequenceError` is raised, as before,
+    # when it had ended the data before the output stream failed.
+    describe "once #close failed" do
+      let :failed_message do
+        "The bzip2 data is not complete, since ending it with #close failed"
+      end
+
+      # An output stream that raises Errno::ENOSPC from #write while `failing`, as a full disk does.
+      let :output do
+        Class.new(StringIO) do
+          attr_accessor :failing
+
+          def write(*)
+            raise(Errno::ENOSPC) if failing
+
+            super
+          end
+        end.new(+"".b)
+      end
+
+      # More than the gem writes at once, so that it has more of the bzip2 data to write once the output stream fails.
+      let :data do
+        Random.new(42).bytes(200_000)
+      end
+
+      it "raises once the block returns, though the block rescued the failure, writing nothing more" do
+        written = nil
+        error   = assert_raises(IOError) do
+          IOStreams.stream(output).stream(:bz2).writer do |io|
+            io.write(data)
+            output.failing = true
+            assert_raises(Errno::ENOSPC) { io.close }
+            output.failing = false
+            written = output.string.dup
+          end
+        end
+
+        assert_equal failed_message, error.message
+        assert_equal written, output.string
+      end
+
+      it "takes no more, writing nothing more" do
+        assert_raises(IOError) do
+          IOStreams.stream(output).stream(:bz2).writer do |io|
+            io.write(data)
+            output.failing = true
+            assert_raises(Errno::ENOSPC) { io.close }
+            output.failing = false
+            written = output.string.dup
+
+            # The gem has begun to end the data.
+            assert_raises(Bzip2::FFI::Error::SequenceError) { io.write("a") }
+            assert_raises(Bzip2::FFI::Error::SequenceError) { io.flush }
+            assert_equal failed_message, assert_raises(IOError) { io.close }.message
+            assert_equal failed_message, assert_raises(IOError) { io.close }.message
+            assert_equal written, output.string
+          end
+        end
+      end
+
+      it "keeps no file of a path" do
+        Dir.mktmpdir do |dir|
+          file_name = File.join(dir, "people.csv.bz2")
+          failing   = false
+          open      = File.method(:open)
+          # The file of the path raises Errno::ENOSPC from #write while `failing`.
+          opener    = lambda do |*args, **options|
+            open.call(*args, **options).tap do |file|
+              file.define_singleton_method(:write) { |*objects| failing ? raise(Errno::ENOSPC) : super(*objects) }
+            end
+          end
+
+          error = File.stub(:open, opener) do
+            assert_raises(IOError) do
+              IOStreams.path(file_name).writer do |io|
+                io.write(data)
+                failing = true
+                assert_raises(Errno::ENOSPC) { io.close }
+                failing = false
+              end
+            end
+          end
+
+          assert_equal failed_message, error.message
+          refute_path_exists file_name
+        end
+      end
+
+      # Rather than what the gem raises when it cannot end the bzip2 data again once the block raised, whose cause was
+      # the exception of the block, see `IOStreams::Bzip2::Writer::Stream#abandon`: its `Bzip2::FFI::Error::SequenceError`
+      # when it had ended the data, as it does a few bytes, before the output stream failed. Also when the output stream
+      # failed part way through the data, which the gem could end again.
+      [["once the gem had ended the data", 8], ["part way through the data", 200_000]].each do |where, size|
+        it "raises the exception of the block when the block does not rescue a failure #{where}, leaving the output " \
+           "stream open" do
+          raised = nil
+          error  = assert_raises(Errno::ENOSPC) do
+            IOStreams.stream(output).stream(:bz2).writer do |io|
+              io.write(data.byteslice(0, size))
+              output.failing = true
+              begin
+                io.close
+              rescue Errno::ENOSPC => e
+                raised = e
+                raise
+              end
+            end
+          end
+
+          assert_same raised, error
+          refute_predicate output, :closed?
+        end
+      end
+
+      it "keeps no file of a path when the block does not rescue the failure" do
+        Dir.mktmpdir do |dir|
+          file_name = File.join(dir, "people.csv.bz2")
+          failing   = false
+          open      = File.method(:open)
+          # The file of the path raises Errno::ENOSPC from #write while `failing`.
+          opener    = lambda do |*args, **options|
+            open.call(*args, **options).tap do |file|
+              file.define_singleton_method(:write) { |*objects| failing ? raise(Errno::ENOSPC) : super(*objects) }
+            end
+          end
+
+          File.stub(:open, opener) do
+            assert_raises(Errno::ENOSPC) do
+              IOStreams.path(file_name).writer do |io|
+                io.puts("id,name")
+                failing = true
+                io.close
+              end
+            end
+          end
+
+          refute_path_exists file_name
+        end
+      end
+    end
+
     describe ".check" do
       it "accepts the block sizes and work factors of libbz2" do
         assert_nil IOStreams::Bzip2::Writer.check
