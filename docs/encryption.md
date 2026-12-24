@@ -76,13 +76,14 @@ it, or the block ends. `io.close` within the block writes the final frame at onc
 
 | You need to | Use |
 |-------------|-----|
-| Encrypt your own files, with keys in KMS or a secrets store | `.encrypted` |
-| Exchange files with a partner who uses PGP keys | [`.pgp`](pgp) |
+| Encrypt files that stay within your organization, with keys in KMS or a secrets store | `.encrypted` |
+| Send files to another organization, or receive files from one | [`.pgp`](pgp) |
 | Read files written by Symmetric Encryption | [`.enc`](extensions#symmetric-encryption) |
 
-`.encrypted` uses one key of yours to encrypt and to decrypt, so it suits files that your own applications write and
-read. A partner who should be able to read a file, but not to hold your key, needs public-key encryption, which PGP
-provides: you encrypt with their public key, and only their private key decrypts it.
+`.encrypted` is for files within your organization. It uses one key of yours to encrypt and to decrypt, so it suits
+files that your own applications write and read. PGP is recommended for files sent between organizations, since a
+partner who should be able to read a file should not hold your key. PGP encrypts with the partner's public key, so only
+their private key decrypts it, and signs with your private key, so they can check that the file came from you.
 
 `.enc` files keep working as before. To write `.encrypted` files instead, with your Symmetric Encryption keys or new
 ones, see [Moving from `.enc`](#moving-from-enc).
