@@ -47,6 +47,27 @@ module IOStreams
           new(name, format, display_name)
         end
 
+        # Raises [IOStreams::Errors::CommunicationsFailure] when the body of the response to a request for a range of a
+        # file, the 206 Partial Content of its range, or the 200 OK of the whole file from a server that ignores the
+        # range, is encoded, for a file whose body is decoded when the whole file is read, see .of, naming its
+        # Content-Encoding and the supplied display name of the path. A server can send a Content-Encoding whatever the
+        # request accepts, as S3 does for an object stored with the Content-Encoding gzip, and then applies the range to
+        # the encoded bytes, which cannot be decoded on their own, so the range would otherwise be read as bytes of the
+        # file that differ from those that reading the whole file returns.
+        #
+        # For a file whose body is read as it is sent, see `AS_SENT`, the Content-Encoding belongs to the file as it is
+        # stored, so a range of it is read as it is sent, and this is not called.
+        def self.check_range(response, display_name)
+          content_encoding = response["content-encoding"].to_s.strip
+          return if UNENCODED.include?(content_encoding.downcase)
+
+          raise(Errors::CommunicationsFailure,
+                "Cannot read a range of #{display_name}, which the server sent with the Content-Encoding " \
+                "#{content_encoding.inspect}, since a range of an encoded body is not the range of the file that reading " \
+                "the whole file returns. To read a range of the bytes as they are sent, supply headers: " \
+                "{\"Accept-Encoding\" => \"#{IDENTITY}\"}")
+        end
+
         def initialize(name, format, display_name)
           @name         = name
           @format       = format
