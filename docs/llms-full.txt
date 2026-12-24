@@ -10269,11 +10269,11 @@ so that other readers accept it. With a raw AES or Symmetric Encryption keyring,
 wrap one, so a signature adds nothing.
 
 The signature covers the whole file, so it can be verified only once the whole file has been read. Each frame is still
-authenticated by the data key before its plaintext is handed on, so a change to any frame raises before its plaintext
-is read. A file whose signature does not verify, however, raises only once the plaintext of every frame but the final
-one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the final frame is handed
-on only once the signature verifies. To process a signed file only once its signature verifies, read it once before
-processing it, or process it within a database transaction.
+authenticated by the data key before its plaintext is handed on, so a change to any frame by anyone without the data key
+raises before its plaintext is read. A file whose signature does not verify, however, raises only once the plaintext of
+every frame but the final one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the
+final frame is handed on only once the signature verifies. To process a signed file only once its signature verifies,
+read it once before processing it, or process it within a database transaction.
 
 Verifying the signature hashes the whole file with SHA-384, which takes longer than decrypting it: a signed file reads
 at about a third of the speed of an unsigned one on MRI, and about half on JRuby. IOStreams writes only unsigned files.
@@ -10607,10 +10607,13 @@ they received is yours, and not one that someone else made with your email addre
 `IOStreams::Pgp.list_keys(email: "sender@example.org")` returns. Ask them to check your signature on every file, see
 [Check who signed the file](#check-who-signed-the-file).
 
-A receiver without the sender's public key cannot check the signature. IOStreams then does not read the file: it raises
-`IOStreams::Pgp::Failure`, tagged as `IOStreams::Errors::MissingKey`, with gpg's message
-`Can't check signature: No public key`, and has no option to skip the check. gpg on its own still writes the data, but
-warns that it could not check the signature, and exits with an error.
+A receiver without the sender's public key cannot check the signature, and IOStreams has no option to skip the check.
+When the receiver supplies the `signer`, reading raises `IOStreams::Pgp::Failure` before any of the file is read, with
+`No PGP key found for the signer: sender@example.org`. Without it, IOStreams raises `IOStreams::Pgp::Failure`, tagged as
+`IOStreams::Errors::MissingKey`, with gpg's message `Can't check signature: No public key`, but only once gpg has read
+the whole file, so a block that reads it has already processed its data, unless `verify_first` is supplied, see
+[Verifying a file before processing it](#verifying-a-file-before-processing-it). gpg on its own also writes the data,
+but warns that it could not check the signature, and exits with an error.
 
 ### Check who signed the file
 
@@ -11634,9 +11637,9 @@ differ in what they detect when a file was changed:
   changed data is read, see [What it protects, and what it does not](encryption#what-it-protects-and-what-it-does-not).
   It detects a change made by anyone without a key of the file, but not one made by a reader: whoever can read a
   file holds its data key, and so can change it, even a role that may only decrypt with an AWS KMS key, see
-  [AWS KMS keyrings](encryption#aws-kms-keyrings).
-  The signature of a signed file, which the AWS Encryption SDKs write by default, can only be checked once the whole
-  file has been read, as with PGP, see [Signed files](encryption#signed-files).
+  [AWS KMS keyrings](encryption#aws-kms-keyrings). The signature of a signed file, which the AWS Encryption SDKs
+  write by default, also detects a reader's change, but can only be checked once the whole file has been read, as
+  with PGP, and a range of the file does not check it, see [Signed files](encryption#signed-files).
 * **`.pgp`** is checked by gpg, which can only finish its checks once it has read the whole file, see [PGP](#pgp).
 * **`.enc` is authenticated only by Symmetric Encryption 5, with an authenticated cipher.** Symmetric Encryption 4,
   up to 4.6.0, writes no MAC: a file is encrypted with AES-256-CBC by default, so a change to the file is caught only
