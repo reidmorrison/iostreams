@@ -49,10 +49,10 @@ module IOStreams
 
       # Write to a PGP / GPG stream, encrypting and/or signing the contents as it is written.
       #
-      # The block writes to an IO-like stream, which responds to `write`, `<<`, `print`, `puts` and `printf`. What gpg
-      # writes to its stdout is written to the output stream as the block writes, in the caller's thread, so that it
-      # is never written to a temp file, see `IOStreams::Pgp::GpgProcess`. The output stream is not closed, since it
-      # belongs to the caller.
+      # The block writes to an IO-like stream, which responds to `write`, `<<`, `print`, `puts`, `printf` and `putc`.
+      # What gpg writes to its stdout is written to the output stream as the block writes, in the caller's thread, so
+      # that it is never written to a temp file, see `IOStreams::Pgp::GpgProcess`. The output stream is not closed,
+      # since it belongs to the caller.
       #
       # Once the block returns, including when it leaves early, such as with `break`, gpg completes the PGP message
       # with what the block wrote, as any other stream keeps what was written.

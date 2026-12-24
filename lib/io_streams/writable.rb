@@ -1,12 +1,13 @@
 # frozen_string_literal: true
 
 require "delegate"
+require "stringio"
 
 module IOStreams
-  # The methods of an IO that write, `#write`, `#<<`, `#print`, `#puts` and `#printf`, for the stream that a writer block
-  # writes to, that of a format or of a store, so that the code that writes the data works whichever format the file
-  # name names, and whichever store holds the file, since a path is configuration, whose file name can change from `.gz`
-  # to `.bz2`, and whose url from a local file to S3.
+  # The methods of an IO that write, `#write`, `#<<`, `#print`, `#puts`, `#printf` and `#putc`, for the stream that a
+  # writer block writes to, that of a format or of a store, so that the code that writes the data works whichever format
+  # the file name names, and whichever store holds the file, since a path is configuration, whose file name can change
+  # from `.gz` to `.bz2`, and whose url from a local file to S3.
   #
   # The class that includes it supplies `#write_data`, which writes [String] data, and returns [Integer] the number of
   # bytes written. The writer of a gem that lacks these methods is wrapped in an Adapter.
@@ -71,7 +72,36 @@ module IOStreams
       nil
     end
 
+    # Like `IO#putc`: writes the first character of a String, in its encoding, which can be several bytes, such as "é"
+    # in UTF-8, and nothing for an empty String, otherwise the byte of an Integer, or of an object that converts to one
+    # with `#to_int`, such as a Float, modulo 256, see #putc_byte. Returns the object.
+    #
+    # Raises TypeError for any other object, as `IO#putc` does, also for one that converts to a String with `#to_str`,
+    # and RangeError for an Integer that does not fit in 32 bits.
+    #
+    # Writes the whole character on every platform, as `IO#putc` does on MRI, and `StringIO#putc` does, while on JRuby
+    # `IO#putc` of a File writes only its first byte, as `Zlib::GzipWriter#putc` does on every platform, which also
+    # raises TypeError for an empty String.
+    def putc(object)
+      # The first character, as `IO#putc` takes it, rather than with the `#[]` of a String subclass.
+      write(object.is_a?(::String) ? ::String.instance_method(:[]).bind_call(object, 0, 1) : putc_byte(object))
+      object
+    end
+
     private
+
+    # Returns [String] the byte that `IO#putc` writes for an object that is not a String, raising as `IO#putc` raises,
+    # see #putc, since a StringIO writes it.
+    #
+    # An ASCII character is US-ASCII text, so that a writer of text, such as the encode stream, converts it, as Ruby
+    # converts it for an IO with an external encoding, such as "\n" to "\n\x00" in UTF-16LE, and any other byte is
+    # binary data, which such a writer takes to be in the encoding that it writes, see `IOStreams::Encode::Writer`.
+    def putc_byte(object)
+      buffer = ::StringIO.new(+"".b)
+      buffer.putc(object)
+      byte = buffer.string
+      byte.ascii_only? ? byte.force_encoding(::Encoding::US_ASCII) : byte
+    end
 
     # Returns [String|nil] the supplied lines, which are still to be written, with the lines of the objects, as
     # `IO#puts` writes them: each element of an Array, "[...]" for an Array within itself, otherwise the text of the
@@ -147,9 +177,11 @@ module IOStreams
 
     # The writer of a gem that responds to `#write`, such as `Bzip2::FFI::Writer`, with the methods of Writable that it
     # lacks. Every other method is the writer's own, such as `#flush`, apart from returning self where the writer
-    # returns itself, see #own_result.
+    # returns itself, see #own_result, and from those of an IO that read, such as `#gets`, which raise NoMethodError
+    # when the writer lacks them, rather than read the standard input, see `IOStreams::Delegation`.
     class Adapter < SimpleDelegator
       include Writable
+      include Delegation
 
       private
 
@@ -188,8 +220,8 @@ module IOStreams
       # IO that writes, those of Writable, such as an IO, a StringIO, or the stream of a format of IOStreams, or when it
       # does not respond to `#write`, which a Supplement writes with.
       #
-      # Only public methods count, since every object has the private `#print`, `#puts` and `#printf` of `Kernel`, which
-      # write to `$stdout`, rather than the stream.
+      # Only public methods count, since every object has the private `#print`, `#puts`, `#printf` and `#putc` of
+      # `Kernel`, which write to `$stdout`, rather than the stream.
       def self.for(stream)
         return stream unless stream.respond_to?(:write)
         return stream if Writable.public_instance_methods(false).all? { |name| stream.respond_to?(name) }
@@ -223,6 +255,10 @@ module IOStreams
 
       def printf(...)
         own?(:printf) ? own_result(__getobj__.printf(...)) : super
+      end
+
+      def putc(...)
+        own?(:putc) ? own_result(__getobj__.putc(...)) : super
       end
 
       private

@@ -21,8 +21,8 @@ module IOStreams
       #
       # It is the stream that a writer block writes to when the path has no streams, such as `data.csv`, or is written
       # with `#raw`, so like every other stream it responds to the methods of an IO that write, `#write`, `#<<`,
-      # `#print`, `#puts` and `#printf`, see `IOStreams::Writable`, which writes them through #write_data, and to
-      # `#flush`.
+      # `#print`, `#puts`, `#printf` and `#putc`, see `IOStreams::Writable`, which writes them through #write_data, and
+      # to `#flush`.
       class Uploader
         include Writable
 

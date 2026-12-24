@@ -12,6 +12,7 @@ module IOStreams
   autoload :BytesOutput,         "io_streams/bytes_output"
   autoload :ChunkReader,         "io_streams/chunk_reader"
   autoload :Contract,            "io_streams/contract"
+  autoload :Delegation,          "io_streams/delegation"
   autoload :Deprecation,         "io_streams/deprecation"
   autoload :Errors,              "io_streams/errors"
   autoload :InvalidRow,          "io_streams/invalid_row"

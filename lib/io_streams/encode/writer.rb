@@ -81,7 +81,8 @@ module IOStreams
       private
 
       # Encodes the data and writes it to the output stream, see `IOStreams::Writable`, which writes `#write`, `#<<`,
-      # `#print`, `#puts` and `#printf` through it. Returns [Integer] the number of bytes written to the output stream.
+      # `#print`, `#puts`, `#printf` and `#putc` through it. Returns [Integer] the number of bytes written to the output
+      # stream.
       #
       # Binary data, for example when copying a file, is treated as already being in the requested encoding.
       # A multi-byte character that is split across two writes is written by the second write.
