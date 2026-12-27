@@ -10,8 +10,9 @@ module IOStreams
       end
 
       # Returns [Module] `IOStreams::Errors::Corrupt` for `Zip::Error`, which rubyzip raises for a file that is not a zip
-      # file, data that it cannot decompress, or a part of the format that it does not support, such as a file
-      # encrypted with a password, see `IOStreams::Reader.failure_kind`. Only MRI reads zip files with rubyzip.
+      # file, data that it cannot decompress, a part of the format that it does not support, such as a file encrypted
+      # with a password, or, from rubyzip 3.9, a file larger than the zip file records, `Zip::EntrySizeError`, see
+      # `IOStreams::Reader.failure_kind`. Only MRI reads zip files with rubyzip.
       def self.failure_kind(exception)
         Errors::Corrupt if defined?(::Zip::Error) && exception.is_a?(::Zip::Error)
       end
@@ -55,7 +56,11 @@ module IOStreams
 
       # Raises [IOStreams::Errors::StreamFailure] tagged as `IOStreams::Errors::Corrupt` unless the size and the CRC32 of
       # the data read from the supplied rubyzip entry are those that the zip file records for it, giving the reason the
-      # way that `java.util.zip` gives it on JRuby, and naming the zip file by the supplied name. rubyzip checks neither.
+      # way that `java.util.zip` gives it on JRuby, and naming the zip file by the supplied name. rubyzip checks neither
+      # the CRC32 nor a file smaller than the zip file records. From 3.9 it checks a larger one as it reads it, raising
+      # `Zip::EntrySizeError` as soon as it has read more than the zip file records, which is kept, tagged as
+      # `IOStreams::Errors::Corrupt`, see .failure_kind, so this check finds a larger file only when rubyzip does not:
+      # before 3.9, or when the application sets `Zip.validate_entry_sizes = false`.
       def self.check_entry(entry, size, crc, name)
         reason =
           if size != entry.size
@@ -85,11 +90,12 @@ module IOStreams
       # Raises [IOStreams::Errors::StreamFailure] tagged as `IOStreams::Errors::MissingEntry` when the zip file does not
       # contain the file to read, or does not contain a file at all, such as one of only folders, and tagged as
       # `IOStreams::Errors::Corrupt` once the whole file has been read, when its data is corrupt: its size, or its
-      # CRC32, is not the one that the zip file records. A file that is not a zip file, or data that cannot be
-      # decompressed, also raises an exception tagged as `IOStreams::Errors::Corrupt`: rubyzip's `Zip::Error` on MRI,
-      # and the StreamFailure on JRuby, which reads zip files with `java.util.zip`. Each one names the zip file by its
-      # `display_name`, the name of the file that is read, see .takes_display_name?, otherwise by the name of the local
-      # file.
+      # CRC32, is not the one that the zip file records. On MRI, from rubyzip 3.9, a file larger than the zip file
+      # records raises rubyzip's `Zip::EntrySizeError` instead, as soon as more than that has been read, which is kept,
+      # tagged the same way, see .check_entry. A file that is not a zip file, or data that cannot be decompressed, also
+      # raises an exception tagged as `IOStreams::Errors::Corrupt`: rubyzip's `Zip::Error` on MRI, and the StreamFailure
+      # on JRuby, which reads zip files with `java.util.zip`. Each one names the zip file by its `display_name`, the name
+      # of the file that is read, see .takes_display_name?, otherwise by the name of the local file.
       #
       # Example:
       #   IOStreams::Zip::Reader.open('abc.zip') do |io_stream|
@@ -328,8 +334,9 @@ module IOStreams
 
         # Reads a file within a zip file from rubyzip a block at a time, like an IO, see `IOStreams::BlockReader`.
         #
-        # Checks the size and the CRC32 of the file once all of it has been read, since rubyzip does not, so that a
-        # corrupt file raises, rather than returning the wrong data.
+        # Checks the size and the CRC32 of the file once all of it has been read, since rubyzip checks neither the CRC32
+        # nor a file smaller than the zip file records, and a larger one only from 3.9, see `Reader.check_entry`, so that
+        # a corrupt file raises, rather than returning the wrong data.
         class Entry < BlockReader
           def initialize(input, entry, file_name)
             super(input)
@@ -342,8 +349,8 @@ module IOStreams
           private
 
           # Returns [String] the next block of the file, or nil at its end, see `IOStreams::ChunkReader`. Tags an
-          # exception that rubyzip raises for data that it cannot decompress, see `Reader.failure_kind`, and checks the
-          # file once all of it has been read, see #check.
+          # exception that rubyzip raises for data that it cannot decompress, or from 3.9 for a file larger than the zip
+          # file records, see `Reader.failure_kind`, and checks the file once all of it has been read, see #check.
           def next_chunk
             chunk = Reader.tag_failure(@file_name) { super }
             if chunk

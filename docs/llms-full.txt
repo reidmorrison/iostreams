@@ -6844,6 +6844,14 @@ platform, see [Errors](errors#what-each-stream-raises):
   IOStreams::Errors::StreamFailure: The file "data.csv" within the zip file /data/a.zip is corrupt: invalid entry CRC (expected 0x9d0b854a but got 0x1e367632)
   ~~~
 
+  On MRI, from rubyzip 3.9, a file larger than the zip file records raises rubyzip's own `Zip::EntrySizeError`
+  instead, as soon as more than that has been read, which is kept, tagged as `IOStreams::Errors::Corrupt` and naming
+  the zip file too:
+
+  ~~~
+  Zip::EntrySizeError: /data/a.zip: Entry 'data.csv' should be 448890B, but is larger when inflated.
+  ~~~
+
 A file that is not a zip file, or data that cannot be decompressed, also raises an exception tagged as
 `IOStreams::Errors::Corrupt`, naming the zip file too.
 
@@ -7014,7 +7022,8 @@ spreadsheet on S3 or HTTP, or within another stream, is first copied into a temp
 
 A spreadsheet is a zip file of parts, such as its worksheets. Before it reads the rows, IOStreams checks the size and the
 CRC32 of each part, which rubyzip does not, so that a damaged spreadsheet raises `IOStreams::Errors::Corrupt`, rather than
-reading wrong values, see [Errors](errors#what-each-stream-raises).
+reading wrong values, see [Errors](errors#what-each-stream-raises). From 3.9, rubyzip checks a part larger than the
+spreadsheet records itself, and raises its own `Zip::EntrySizeError` for it, which is kept, tagged as `Corrupt`.
 
 ### Writing an Excel spreadsheet
 
@@ -9331,10 +9340,10 @@ The exception that each stream raises when it cannot read the data, which is tag
 | `.gz`, `.gzip` | `Zlib::GzipFile::Error`, such as its `Zlib::GzipFile::CRCError` or `NoFooter`, or `Zlib::DataError` | Never | Never |
 | `.bz2` | `Bzip2::FFI::Error::DataError`, such as its `MagicDataError`, or `Bzip2::FFI::Error::UnexpectedEofError`, or `IOStreams::Errors::StreamFailure` for empty data | Never | Never |
 | `.zst` | `RuntimeError` | Never | Never |
-| `.zip` | `IOStreams::Errors::StreamFailure` for a file whose size or CRC32 is not the one that the zip file records. For a file that is not a zip file, or data that cannot be decompressed, `Zip::Error` from rubyzip on MRI, such as `Zip::DecompressionError`, or, from rubyzip 3.7, `NoMethodError`, `TypeError` or `ArgumentError` for a zip file whose end record is cut short, and `IOStreams::Errors::StreamFailure` on JRuby, which reads zip files with Java | `IOStreams::Errors::StreamFailure` | Never |
+| `.zip` | `IOStreams::Errors::StreamFailure` for a file whose size or CRC32 is not the one that the zip file records, though on MRI, from rubyzip 3.9, a file larger than the zip file records raises rubyzip's `Zip::EntrySizeError` instead, as soon as more than that has been read, which is kept. For a file that is not a zip file, or data that cannot be decompressed, `Zip::Error` from rubyzip on MRI, such as `Zip::DecompressionError`, or, from rubyzip 3.7, `NoMethodError`, `TypeError` or `ArgumentError` for a zip file whose end record is cut short, and `IOStreams::Errors::StreamFailure` on JRuby, which reads zip files with Java | `IOStreams::Errors::StreamFailure` | Never |
 | `.encrypted` | `IOStreams::Errors::StreamFailure` for data that is not `.encrypted` data, is changed, damaged or cut short, or has more data after its final frame, whose encryption context lacks a pair that the `context` option requires, or that uses a part of the format that IOStreams does not read: version 1 of the format, the signed suite 0x0578, content that is not framed, a frame length over 16 MiB, or more than 16 wrapped data keys | Never | `IOStreams::Errors::StreamFailure` when no keyring unwraps any of the file's data keys, naming the key of each one, unless a keyring raised a failure of its own, tagged with its kind, which is raised instead |
 | `.enc` | With symmetric-encryption 5, which tags its own exceptions, see [Streaming with IOStreams](https://encryption.reidmorrison.com/files.html#streaming-with-iostreams): `SymmetricEncryption::DecryptionError` for data that it cannot decrypt, the exception of a header that is not valid, or `Zlib::Error` for compressed data that it cannot decompress. With symmetric-encryption 4: `OpenSSL::Cipher::CipherError`, or the exceptions of `.gz` for compressed data. With either, `IOStreams::Errors::StreamFailure` for empty data | Never | With symmetric-encryption 5, `SymmetricEncryption::UnknownVersionError` for a version of the cipher that is not configured, and `SymmetricEncryption::ConfigError` when no cipher is configured. With symmetric-encryption 4, `SymmetricEncryption::CipherError` for a version of the cipher that is not configured |
-| `.xlsx`, `.xlsm` | `IOStreams::Errors::StreamFailure` for a workbook of Excel 97-2003 (`.xls`) or one protected by a password, whose message says so; `Zip::Error` from rubyzip, which opens the spreadsheet, for any other file that is not a zip file; `IOStreams::Errors::StreamFailure` tagged as `MissingEntry` for a `sheet_name` that no worksheet has; or `IOStreams::Errors::StreamFailure` for a zip file without the parts of a spreadsheet, a part whose size or CRC32 is not the one that the spreadsheet records, a part whose XML is not well formed, is not UTF-8, or declares a document type, or a cell after Excel's last column, XFD | Never | Never |
+| `.xlsx`, `.xlsm` | `IOStreams::Errors::StreamFailure` for a workbook of Excel 97-2003 (`.xls`) or one protected by a password, whose message says so; `Zip::Error` from rubyzip, which opens the spreadsheet, for any other file that is not a zip file; `IOStreams::Errors::StreamFailure` tagged as `MissingEntry` for a `sheet_name` that no worksheet has; or `IOStreams::Errors::StreamFailure` for a zip file without the parts of a spreadsheet, a part whose size or CRC32 is not the one that the spreadsheet records (from rubyzip 3.9, which reads the parts on every platform, a part larger than the spreadsheet records raises rubyzip's `Zip::EntrySizeError` instead, which is kept), a part whose XML is not well formed, is not UTF-8, or declares a document type, or a cell after Excel's last column, XFD | Never | Never |
 | `.pgp`, `.gpg` | `IOStreams::Pgp::Failure` for data that is not PGP data, is cut short, including a signature that is cut short, which gpg itself does not report, or was changed, such as integrity protection or a signature that does not match it, or for data without integrity protection, unless `ignore_mdc_error: true` is supplied | Never | `IOStreams::Pgp::Failure` for a secret key that is not in the keyring, a passphrase that is missing or wrong, or the public key of a signature that is not in the keyring |
 | `.parquet` | `RuntimeError` from the parquet gem, which raises it for a file that is not Parquet, or is damaged or cut short, or `IOStreams::Errors::StreamFailure` for a damaged file that makes the gem panic | Never | Never |
 
