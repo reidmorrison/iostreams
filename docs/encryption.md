@@ -76,13 +76,17 @@ it, or the block ends. `io.close` within the block writes the final frame at onc
 
 | You need to | Use |
 |-------------|-----|
-| Encrypt your own files, with keys in KMS or a secrets store | `.encrypted` |
-| Exchange files with a partner who uses PGP keys | [`.pgp`](pgp) |
+| Encrypt files that stay within your organization, with keys in KMS or a secrets store | `.encrypted` |
+| Send files to another organization, or receive files from one | [`.pgp`](pgp) |
 | Read files written by Symmetric Encryption | [`.enc`](extensions#symmetric-encryption) |
 
-`.encrypted` uses one key of yours to encrypt and to decrypt, so it suits files that your own applications write and
-read. A partner who should be able to read a file, but not to hold your key, needs public-key encryption, which PGP
-provides: you encrypt with their public key, and only their private key decrypts it.
+`.encrypted` is for files within your organization. It uses one key of yours to encrypt and to decrypt, so it suits
+files that your own applications write and read. Anyone who can decrypt a file can also change it, so that your
+applications accept the changed file, even a role that may only decrypt with an AWS KMS key, see
+[AWS KMS keyrings](#aws-kms-keyrings), so let only those read the files that you would trust to write them. PGP is
+recommended for files sent between organizations, since a partner who should be able to read a file should not hold your
+key. PGP encrypts with the partner's public key, so only their private key decrypts it, and signs with your private key,
+so they can check that the file came from you.
 
 `.enc` files keep working as before. To write `.encrypted` files instead, with your Symmetric Encryption keys or new
 ones, see [Moving from `.enc`](#moving-from-enc).
@@ -238,8 +242,18 @@ IOStreams.register_keyring(:default, keyring)
 AWS rotates the material of a KMS key without changing its ARN, so a key that rotates automatically needs no change to
 the keyring, and files written before a rotation still read.
 
-**Permissions.** Writing a file needs permission for `kms:Encrypt` on the key, and reading one for `kms:Decrypt`, so a
-process that only reads files, or only writes them, can be given only the one it needs.
+**Permissions.** Writing a file needs permission for `kms:Encrypt` on the key, and reading one for `kms:Decrypt`. They
+decide who can read files, but not who can change them. Reading a file unwraps its data key, and the data key is all
+that it takes to change the file: a role that may only `kms:Decrypt` can change any frame of a file that it can read,
+or replace them all, and every reader of the file still accepts it. It needs no `kms:Encrypt`, and when several
+keyrings wrap the file, the key of any one of them is enough to change it for the readers of the others.
+
+A [signed file](#signed-files), which the AWS Encryption SDKs write by default, but IOStreams does not, limits this.
+Reading the whole file rejects a changed frame, since the signature no longer verifies, but only once your block has
+processed every frame but the final one. A [range](#reading-a-range-of-a-file) of it does not verify the signature, so
+it accepts a frame that such a role changed. Give `kms:Decrypt` only to programs that you would also trust to write the
+files, which is another reason why `.encrypted` is for files within your organization, see
+[Choosing encryption](#choosing-encryption).
 
 **Encryption context.** The keyring sends the file's [encryption context](#encryption-context) to KMS as the KMS
 encryption context, which KMS authenticates with the data key, so a data key is unwrapped only for a file with the
@@ -304,7 +318,9 @@ end
 ~~~
 
 Each keyring wraps the same data key, and the file holds each wrapped copy, so a reader with either keyring reads the
-file. A file can hold at most 16 wrapped data keys.
+file. A file can hold at most 16 wrapped data keys. Since every keyring unwraps the same data key, whoever holds any one
+of the keys can also change the file for the readers of the others, so add only the keys of those that you would trust
+to write the files, see [AWS KMS keyrings](#aws-kms-keyrings).
 
 ### Choosing the keyrings that read a file
 
@@ -536,12 +552,14 @@ final frame, whose tag proves where the plaintext ends, so that a file cut short
 also a range that starts at or after the end, which returns `""` once the final frame verifies. A range that ends at
 the end of the plaintext reads only the frames that hold it.
 
-A range proves only the frames that it reads. A file that was cut short or changed after the range is not detected,
-and the signature of a signed file, which covers the whole file, is not verified, so a range of a signed file does not
-show which key holder wrote it, though each frame that it reads is still authenticated with the data key. A range that
-reads the final frame checks that the file ends right after it, or after the footer of a signed file, as reading the
-whole file does, and raises `IOStreams::Errors::Corrupt` for data after it, or for a frame where the size of the file
-puts the end of the plaintext that is not the final frame. To check a whole file, read the whole file.
+A range proves only the frames that it reads. A file that was cut short or changed after the range is not detected, and
+the signature of a signed file, which covers the whole file, is not verified, so a range of a signed file does not show
+which key holder wrote it, though each frame that it reads is still authenticated with the data key. Anyone who can read
+the file holds that key, even a role that may only decrypt with an AWS KMS key, so a range accepts a frame that they
+changed, of a signed file too, see [AWS KMS keyrings](#aws-kms-keyrings). A range that reads the final frame checks that
+the file ends right after it, or after the footer of a signed file, as reading the whole file does, and raises
+`IOStreams::Errors::Corrupt` for data after it, or for a frame where the size of the file puts the end of the plaintext
+that is not the final frame. To check a whole file, read the whole file.
 
 An IO whose size is not known, such as a pipe supplied to `IOStreams.stream`, cannot be read from the middle either, so
 its frames are read and verified in turn from the first, as reading the whole file does, and the plaintext before the
@@ -582,18 +600,20 @@ writer made a key pair for that one file, put the public key in the file's encry
 public key, and raises `IOStreams::Errors::Corrupt` when it does not verify, when the footer that holds it, after the
 final frame, is missing or cut short, or when the public key is missing or not valid, see [Failures](#failures).
 
-The signature matters only when a wrapping key separates the programs that read files from those that write them, as
-the permissions of an AWS KMS key can: the public key is part of the KMS encryption context, so a role that may only
-`kms:Decrypt` can read a file, but cannot write one that verifies. Without a signature, anyone who can read a file can
-also write one that other readers accept. With a raw AES or Symmetric Encryption keyring, whoever can unwrap a data
-key can also wrap one, so a signature adds nothing.
+The signature matters only when a wrapping key separates the programs that read files from those that write them, as the
+permissions of an AWS KMS key can: the public key is part of the KMS encryption context, so a role that may only
+`kms:Decrypt` can read a file, but cannot write one that verifies, though a [range](#reading-a-range-of-a-file) of the
+file, which does not verify the signature, accepts a frame that such a role changed, see
+[AWS KMS keyrings](#aws-kms-keyrings). Without a signature, anyone who can read a file can also change it, or write one,
+so that other readers accept it. With a raw AES or Symmetric Encryption keyring, whoever can unwrap a data key can also
+wrap one, so a signature adds nothing.
 
 The signature covers the whole file, so it can be verified only once the whole file has been read. Each frame is still
-authenticated by the data key before its plaintext is handed on, so a change to any frame raises before its plaintext
-is read. A file whose signature does not verify, however, raises only once the plaintext of every frame but the final
-one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the final frame is handed
-on only once the signature verifies. To process a signed file only once its signature verifies, read it once before
-processing it, or process it within a database transaction.
+authenticated by the data key before its plaintext is handed on, so a change to any frame by anyone without the data key
+raises before its plaintext is read. A file whose signature does not verify, however, raises only once the plaintext of
+every frame but the final one has been handed on to your block, as with [PGP](security#pgp), while the plaintext of the
+final frame is handed on only once the signature verifies. To process a signed file only once its signature verifies,
+read it once before processing it, or process it within a database transaction.
 
 Verifying the signature hashes the whole file with SHA-384, which takes longer than decrypting it: a signed file reads
 at about a third of the speed of an unsigned one on MRI, and about half on JRuby. IOStreams writes only unsigned files.
@@ -625,7 +645,7 @@ file, or hand on plaintext that it had not checked yet. So the format adds:
 | Protects | Does not protect |
 |----------|------------------|
 | A file's contents at rest and in transit, from anyone without a key that unwraps its data key | The file's name, its size to within a frame, and its timestamps |
-| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since IOStreams writes files that are not signed: anyone who can read one can also write one, see [Signed files](#signed-files) |
+| Detects a changed, missing, reordered or truncated frame, and a wrong key | Which key holder wrote a file, since IOStreams writes files that are not signed: anyone who can read one can also change it or write one, even a role that may only decrypt with an AWS KMS key, see [AWS KMS keyrings](#aws-kms-keyrings) and [Signed files](#signed-files) |
 | One plaintext per file, by key commitment | Plaintext in memory, in the temp files of zip, xlsx and Parquet, or wherever your application puts it |
 | | A file swapped for another one under the same key, unless the encryption context binds it, such as a tenant or date pair that the reader requires, see [Encryption context](#encryption-context) |
 
