@@ -91,7 +91,7 @@ class RangeTest < Minitest::Test
     end
 
     describe "through streams" do
-      %w[gz gzip bz2 zst zip pgp enc encrypted xlsx].each do |extension|
+      %w[gz gzip bz2 zst zip pgp enc xlsx].each do |extension|
         it "raises ArgumentError for a range of a .#{extension} file, naming its stream, before it is opened" do
           path  = IOStreams.path(dir, "missing.csv.#{extension}")
           error = assert_raises(ArgumentError) { path.read(range: 0..3) }
@@ -100,6 +100,27 @@ class RangeTest < Minitest::Test
                        "cannot read a range of its data without reading every byte before it. Use #raw to read a " \
                        "range of the bytes as they are stored, such as path.raw.read(range: 0..1023)", error.message
         end
+      end
+
+      it "reads a range of the plaintext of an .encrypted file, from only the frames that cover it" do
+        data = Random.new(42).bytes(10_000)
+        path = IOStreams.path(dir, "data.bin.encrypted").option(:encrypted, frame_length: 1_000)
+        path.write(data)
+
+        assert_equal data.byteslice(2_500, 1_000), path.read(range: 2_500...3_500)
+        assert_equal data.byteslice(9_990..), path.read(range: 9_990..)
+        assert_equal "", path.read(range: 10_000..)
+        assert_equal data.byteslice(9_000..), path.reader(range: 9_000..1_000_000) { |io| io.read(400) + io.read }
+      end
+
+      it "raises NotFound for an .encrypted file that does not exist" do
+        assert_raises(IOStreams::Errors::NotFound) { IOStreams.path(dir, "missing.csv.encrypted").read(range: 0..3) }
+      end
+
+      it "raises ArgumentError for a range of an .encrypted file through a stream that does not read ranges" do
+        error = assert_raises(ArgumentError) { IOStreams.path(dir, "missing.csv.gz.encrypted").read(range: 0..3) }
+
+        assert_includes error.message, "through its :gz stream"
       end
 
       it "raises ArgumentError for a stream set with #stream" do

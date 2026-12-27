@@ -16,7 +16,8 @@ module IOStreams
   # - Body: the frames that follow the header, which it seals and opens in turn.
   # - Signature and Footer: the signature of a message in the signed suite, which verifies the header and the body,
   #   and the footer that holds it, after the final frame.
-  # - Writer and Reader: write and read a whole message, through the keyrings that wrap and unwrap its data key.
+  # - Writer and Reader: write and read a whole message, through the keyrings that wrap and unwrap its data key, and
+  #   Reader::Ranges reads a range of the plaintext of a message from only the frames that hold it.
   # - Keyrings: the keyrings that the application registers, and those that IOStreams builds in, such as
   #   `Keyrings::RawAes`. A keyring wraps a data key, and unwraps a wrapped data key that is its own, but never sees the
   #   layout of a message, while the reader and writer never see how a keyring wraps a data key.
@@ -63,6 +64,14 @@ module IOStreams
 
     # Returns [true|false] whether data in this format is encrypted.
     def self.encrypted?
+      true
+    end
+
+    # Internal: returns [true|false] whether this format reads a range of its data from ranges of the bytes below it,
+    # see `IOStreams::StreamFormat#reads_ranges?`: true, since each frame but the final one holds the frame length of
+    # plaintext, and is authenticated on its own, so that a range of the plaintext is read from only the frames that
+    # hold it, see `IOStreams::Encrypted::Reader.open_ranges`.
+    def self.reads_ranges?
       true
     end
 

@@ -28,6 +28,11 @@ module IOStreams
       # The first byte of a compressed point, which says whether its y is even or odd.
       POINT_PREFIXES = [2, 3].freeze
 
+      # The most bytes of a signature that can verify: the DER of a SEQUENCE of two INTEGERs, r and s, each less than the
+      # order of the curve, of 48 bytes, so each of up to 49 bytes with the zero byte that DER puts before a first bit
+      # that is set, after its tag and its length, and the tag and the length of the SEQUENCE: 2 + 2 x (2 + 49).
+      MAX_LENGTH = 104
+
       # The ECDSA of this Ruby: the JDK's on JRuby, whose SHA-384 hashes about three times as fast as jruby-openssl's,
       # OpenSSL's otherwise.
       LIBRARY = defined?(JRuby) ? Jdk : Openssl

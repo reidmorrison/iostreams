@@ -5,6 +5,8 @@ require "openssl"
 module IOStreams
   module Encrypted
     class Reader < IOStreams::Reader
+      autoload :Ranges, "io_streams/encrypted/reader/ranges"
+
       def self.option_names
         %i[keyring context]
       end
@@ -61,9 +63,42 @@ module IOStreams
       # `IOStreams::Errors::Unavailable`, and no keyring unwraps a data key, raises that failure instead of
       # `IOStreams::Errors::MissingKey`, see .unwrap.
       def self.stream(input_stream, keyring: nil, context: nil)
+        _header, body, signature = open_message(input_stream, keyring, context)
+
+        io = Plaintext.new(input_stream, body, signature)
+        yield io
+      ensure
+        io&.close
+      end
+
+      # Yields the plaintext of a message, read a range at a time, see `IOStreams::Encrypted::Reader::Ranges`, from the
+      # supplied source of the bytes of the message, which it reads by ranges, see `IOStreams::RangeSource`, so that a
+      # range of the plaintext reads and decrypts only the frames that hold it, see `IOStreams::Stream#read` with
+      # `range:`. Returns the result of the block.
+      #
+      # It reads the first 4 KiB of the message, and more when its header is longer, and opens the message as .stream
+      # does, with the same keyrings and checks, in the same order: the options before anything is read, then the
+      # header, the encryption context and the public key of a signed message, before any keyring is asked, then the
+      # data key, its commitment and the tag of the header, so that a range raises what reading the whole message would
+      # raise for them.
+      #
+      # A range proves only the frames that it reads, each of which is verified with the data key and its sequence
+      # number, and does not verify the signature of a signed message, which covers the whole message, nor detect a
+      # message that was cut short after them. See .stream for the parameters, and what it raises.
+      def self.open_ranges(source, keyring: nil, context: nil)
+        start          = Ranges::Start.new(source)
+        header, body,  = open_message(start, keyring, context)
+        yield(Ranges.new(source, header, body, start))
+      end
+
+      # Returns [Array(IOStreams::Encrypted::Header, IOStreams::Encrypted::Body, IOStreams::Encrypted::Signature)] the
+      # header of the message that the input starts with, its body, which opens its frames with the data key that a
+      # keyring unwrapped, and its signature, which has hashed its header, or nil when it is not signed. The input is
+      # left where the header ends. See .stream.
+      def self.open_message(input, keyring, context)
         keyrings = Keyrings.for_reading(keyring)
         required = Context.new(context.nil? ? {} : context)
-        header   = tag_failure { Header.read(input_stream, max_wrapped_keys: Encrypted::MAX_WRAPPED_KEYS) }
+        header   = tag_failure { Header.read(input, max_wrapped_keys: Encrypted::MAX_WRAPPED_KEYS) }
         check_frame_length(header.frame_length)
         check_context(header.context, required)
         signature = signature(header)
@@ -71,11 +106,9 @@ module IOStreams
         data_key  = unwrap(header, keyrings)
         frame_key = tag_failure { header.frame_key(data_key) }
 
-        io = Plaintext.new(input_stream, Body.new(frame_key, header.message_id, header.frame_length), signature)
-        yield io
-      ensure
-        io&.close
+        [header, Body.new(frame_key, header.message_id, header.frame_length), signature]
       end
+      private_class_method :open_message
 
       # Returns [IOStreams::Encrypted::Signature] the signature of a signed message, which has hashed its header, or nil
       # for a message whose suite does not sign.

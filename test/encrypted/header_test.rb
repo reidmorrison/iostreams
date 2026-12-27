@@ -106,6 +106,14 @@ class EncryptedHeaderTest < Minitest::Test
         assert_equal "the first frame", input.read
       end
 
+      it "knows its length in a message, the bytes that it was read from, after which the frames start" do
+        input = StringIO.new("#{sealed}the first frame")
+
+        assert_equal sealed.bytesize, IOStreams::Encrypted::Header.read(input).length
+        assert_equal sealed.bytesize, input.pos
+        assert_equal sealed.bytesize, header.length
+      end
+
       it "reads a header of the signed suite, which a reader refuses for itself" do
         signed = IOStreams::Encrypted::Suite::COMMIT_KEY_ECDSA_P384
 

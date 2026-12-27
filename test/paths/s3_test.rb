@@ -215,6 +215,25 @@ module Paths
             assert_equal(["bytes=0-0"], get_requests(path).map { |params| params[:range] })
           end
 
+          it "requests the header, then only the frames that cover a range of the plaintext of an .encrypted object" do
+            data = Random.new(42).bytes(10_000)
+            path = root_path.join("range_test.bin.encrypted").option(:encrypted, frame_length: 1_000)
+            path.write(data)
+            header = IOStreams::Encrypted::Header.read(StringIO.new(IOStreams.path(path.to_s).raw.read)).length
+            path.client.api_requests.clear
+
+            assert_equal data.byteslice(2_500, 1_000), path.read(range: 2_500...3_500)
+            # Frames 3 and 4, of 1,032 bytes each, the final frame of up to 1,040.
+            assert_equal(["bytes=0-4095", "bytes=#{header + 2_064}-#{header + 4_135}"],
+                         get_requests(path).map { |params| params[:range] })
+
+            path.client.api_requests.clear
+
+            assert_equal data.byteslice(9_990..), path.read(range: 9_990..)
+            assert_equal(["bytes=0-4095", "bytes=#{header + 9_288}-#{header + 10_327}"],
+                         get_requests(path).map { |params| params[:range] })
+          end
+
           it "makes no request for a range through a stream" do
             path = root_path.join("range_test.csv.gz")
             path.client.api_requests.clear
