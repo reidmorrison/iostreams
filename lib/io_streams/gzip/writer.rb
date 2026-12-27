@@ -37,21 +37,17 @@ module IOStreams
       # The gzip trailer is written when the block returns, including when it leaves early, such as with `break`, so
       # that what was written is a complete gzip file. It is not written when the block raises, or its thread is killed,
       # so that the output does not look like a complete file of the partial data, see `IOStreams::AbortableOutput`,
-      # unless the block closed the stream first, which writes it at once, see `Stream#close`.
+      # unless the block closed the stream first, which writes it at once, see `Stream#close`. When the block's `#close`
+      # failed, this method raises once the block returns, even when the block rescued that failure, see
+      # `Stream#complete`.
       def self.stream(output_stream, level: nil)
         check(level: level)
 
         output = Output.new(output_stream)
-        io     = ::Zlib::GzipWriter.new(output, level)
-        stream = Stream.new(io, output)
-        # Unlike #close, #finish does not close the output stream. Unless the block closed the stream, which wrote the
-        # gzip trailer, see `Stream#close`.
-        finish = -> { io.finish unless stream.closed? }
-        abort  = lambda do
-          output.discard
-          finish.call
+        stream = Stream.new(::Zlib::GzipWriter.new(output, level), output)
+        Utils.finish_or_abort(finish: -> { stream.__send__(:complete) }, abort: -> { stream.__send__(:abandon) }) do
+          yield(stream)
         end
-        Utils.finish_or_abort(finish: finish, abort: abort) { yield(stream) }
       end
 
       # The stream that the writer yields: the `Zlib::GzipWriter`, with the methods of an IO that write, see
@@ -74,6 +70,7 @@ module IOStreams
           super(gzip_writer)
           @output = output
           @closed = false
+          @failed = false
         end
 
         # Like `IO#close`: ends the gzip data, writing its trailer, and flushes the output stream, as `IO#close` flushes
@@ -86,10 +83,20 @@ module IOStreams
         #
         # Since it writes the trailer at once, the output holds a complete gzip file of what was written before it, even
         # when the block then raises.
+        #
+        # When ending the data raises, such as when the output stream fails, the data is not complete, so the writer
+        # raises once the block returns, even when the block rescued the failure, and the stream takes no more, see
+        # #check_failure.
         def close
           return if closed?
 
-          __getobj__.finish
+          check_failure
+          begin
+            __getobj__.finish
+          rescue ::Exception # rubocop:disable Lint/RescueException -- whatever stops the end of the gzip data
+            @failed = true
+            raise
+          end
           @closed = true
           @output.flush
           nil
@@ -134,7 +141,10 @@ module IOStreams
         #
         # * On JRuby, the gem writes what it flushes to the output stream, but does not flush it, so that it can stay in
         #   the buffer of a File, so the output stream is flushed here.
+        #
+        # Raises once #close failed to end the gzip data, see #check_failure.
         def flush(flush = ::Zlib::SYNC_FLUSH)
+          check_failure
           gzip_writer = __getobj__
           begin
             gzip_writer.write("") if gzip_writer.pos.zero?
@@ -158,6 +168,54 @@ module IOStreams
             "IOStreams v4.0 will remove it"
           )
           __getobj__.to_io
+        end
+
+        private
+
+        # Ends the gzip data once the block of the writer returns, unless #close ended it. Raises when #close failed to
+        # end it, even when the block rescued that failure, so that the output is not kept as a complete file, see
+        # #check_failure and `IOStreams::Utils.finish_or_abort`.
+        def complete
+          check_failure
+          __getobj__.finish unless closed?
+        end
+
+        # Discards what is written from now on, see `IOStreams::AbortableOutput`, and ends the gzip data, unless #close
+        # ended it, so that the gem lets go of what it holds, once the block raises, or its thread is killed, since what
+        # was written is not complete, so that the output does not look like a complete file of it.
+        #
+        # Nor once #close failed to end it, see #close, so that the exception of the block, such as the `Errno::ENOSPC`
+        # of that #close, is raised, rather than what the gem raises for ending the data again, see #check_failure: on
+        # MRI its `Zlib::GzipFile::Error`. The gem has nothing left to let go of then: on MRI it lets go of its zlib
+        # stream when ending the data fails, and on JRuby it holds only Java objects, which are garbage collected, and
+        # ending the data again would only write the rest of it where it is discarded.
+        def abandon
+          @output.discard
+          __getobj__.finish unless closed? || @failed
+        end
+
+        # Raises once #close failed to end the gzip data, see #close, so that the stream takes no more, and the writer
+        # does not keep the output as a complete file, see #complete: on MRI the `Zlib::GzipFile::Error` that the gem
+        # raises for every request once ending its data failed, which IOStreams 3.0 raised too, and IOError on JRuby,
+        # whose gem raises nothing then, but goes on writing as though nothing had failed: ending the data again writes
+        # the rest of it, and the trailer, after the part that the output stream failed to write, which damages the file.
+        def check_failure
+          return unless @failed
+
+          # Asked only on MRI, where it raises without writing anything.
+          __getobj__.finish unless defined?(::JRuby)
+          raise(::IOError, "The gzip data is not complete, since ending it with #close failed")
+        end
+
+        # Raises once #close failed to end the gzip data, see #check_failure, rather than compress the data after what
+        # the output stream failed to write. Otherwise writes as `IOStreams::Writable::Adapter#write_data` does, without
+        # calling it with `super`, which costs each write several times as much as the check.
+        def write_data(data)
+          check_failure if @failed
+          return 0 if data.empty?
+
+          __getobj__.write(data)
+          data.bytesize
         end
       end
 
