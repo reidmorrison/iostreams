@@ -387,7 +387,7 @@ end
 ~~~
 
 When writing, it responds to `#write`, with one or more arguments, `#<<`, which returns the stream so that writes can
-be chained, `#print`, `#puts` and `#printf`:
+be chained, `#print`, `#puts`, `#printf` and `#putc`:
 
 ~~~ruby
 IOStreams.path("example.txt.gz").writer do |io|
@@ -398,8 +398,10 @@ end
 ~~~
 
 The stream is not the reader or writer of the gem, such as a `Zlib::GzipReader`, so their other methods, such as
-`#rewind`, `#pos`, `#lineno`, `#getc` and `#size`, raise `NoMethodError`. To read lines, use `each(:line)`, and where a
-library needs a `File`, copy the file into a local file first, see [Copying and moving](copy_files).
+`#rewind`, `#pos`, `#lineno`, `#getc` and `#size`, raise `NoMethodError`. The methods of an IO that read, such as
+`#gets`, raise for the stream that a block writes to, as those that write, such as `#puts`, do for the stream that a
+block reads, rather than read the standard input or write to the standard output. To read lines, use `each(:line)`, and
+where a library needs a `File`, copy the file into a local file first, see [Copying and moving](copy_files).
 
 An encoding set with `#encoding` is converted by a stream of its own, closest to your code, which reads like an IO that
 converts text, such as `File.open(name, "r:Windows-1252:UTF-8")`: what it reads is in the encoding that your code

@@ -10,11 +10,12 @@ module IOStreams
   # such as the trailer of a gzip file, which would make what was written look like a complete file.
   #
   # Each method of an IO that writes is its own, so that none of them writes once #discard is called, whichever one the
-  # compressor writes with: those of `IOStreams::Writable`, `#write`, `#<<`, `#print`, `#puts` and `#printf`, and
-  # `#putc`, `#syswrite`, `#write_nonblock` and `#pwrite`, which call the output stream's own until then. Every other
-  # request is passed on to the output stream, apart from #binmode, so that the compressor sees what the output stream
-  # can do, such as `#close` for a compressor that closes its output when it is asked to, as bzip2 does with
-  # `autoclose: true`, and `#path`, which `Zlib::GzipWriter` answers only when its output stream does.
+  # compressor writes with: those of `IOStreams::Writable`, `#write`, `#<<`, `#print`, `#puts` and `#printf`, and its
+  # own `#putc`, in place of that of Writable, `#syswrite`, `#write_nonblock` and `#pwrite`, which call those of the
+  # output stream until then. Every other request is passed on to the output stream, apart from #binmode, so that the
+  # compressor sees what the output stream can do, such as `#close` for a compressor that closes its output when it is
+  # asked to, as bzip2 does with `autoclose: true`, and `#path`, which `Zlib::GzipWriter` answers only when its output
+  # stream does.
   class AbortableOutput < SimpleDelegator
     include Writable
 

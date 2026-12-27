@@ -629,7 +629,7 @@ The stream that a reader block reads is:
   `#eof?`, like the stream of any other format, see
   [The stream that a block reads or writes](extensions#the-stream-that-a-block-reads-or-writes).
 
-A writer block writes to a stream that responds to `#write`, `#<<`, `#print`, `#puts` and `#printf`.
+A writer block writes to a stream that responds to `#write`, `#<<`, `#print`, `#puts`, `#printf` and `#putc`.
 
 When writing ends:
 

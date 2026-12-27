@@ -12,7 +12,7 @@ module IOStreams
       # disk or a broken pipe, is raised to the block as it writes, and a `Timeout` interrupts a write to an output
       # that stalls.
       #
-      # Responds to the methods of IO that write: `write`, `<<`, `print`, `puts`, `printf` and `flush`.
+      # Responds to the methods of IO that write: `write`, `<<`, `print`, `puts`, `printf`, `putc` and `flush`.
       class StdinWriter
         include IOStreams::Writable
 
@@ -45,8 +45,8 @@ module IOStreams
 
         private
 
-        # Writes the data to gpg's stdin, see `IOStreams::Writable`, which writes `#write`, `#<<`, `#print`, `#puts` and
-        # `#printf` through it.
+        # Writes the data to gpg's stdin, see `IOStreams::Writable`, which writes `#write`, `#<<`, `#print`, `#puts`,
+        # `#printf` and `#putc` through it.
         def write_data(data)
           remaining = data
           until remaining.empty?

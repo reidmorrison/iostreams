@@ -112,6 +112,16 @@ class StreamIOTest < Minitest::Test
       end
       [klass.stub(:open, spy, &), yielded]
     end
+
+    # Runs the block with the supplied stream as the standard input, `$stdin`, which `Kernel#gets` reads when the
+    # command line names no files, as the tests run.
+    def with_stdin(stdin)
+      original = $stdin
+      $stdin   = stdin
+      yield
+    ensure
+      $stdin = original
+    end
   end
 
   describe "the stream supplied to a reader block" do
@@ -202,6 +212,31 @@ class StreamIOTest < Minitest::Test
           assert_equal "", io.read
           assert_raises(EOFError) { io.readpartial(10) }
         end
+      end
+
+      # Rather than write to the standard output, as the methods of `Kernel` of the same names do, or than wait for IOs,
+      # as `Kernel#select` does.
+      it "raises for the methods of an IO that write, rather than write to the standard output, for the " \
+         "#{name.inspect} stream" do
+        stdout, = capture_io do
+          read_back(name, writer_options, reader_options) do |io|
+            # A spreadsheet is read as the CSV text of a temp file, an IO, which raises IOError, as it is not open for
+            # writing.
+            expected = io.is_a?(::IO) ? IOError : NoMethodError
+
+            assert_raises(expected) { io.puts("a") }
+            assert_raises(expected) { io.print("a") }
+            assert_raises(expected) { io.printf("%s", "a") }
+            assert_raises(expected) { io.putc("a") }
+            assert_raises(NoMethodError) { io.p("a") }
+            assert_raises(NoMethodError) { io.pp("a") }
+            assert_raises(NoMethodError) { io.select { true } } unless io.is_a?(::IO)
+
+            assert_equal data, io.read
+          end
+        end
+
+        assert_empty stdout
       end
 
       # The stream of a built-in format already has the methods of an IO, so it is not wrapped again.
@@ -624,6 +659,78 @@ class StreamIOTest < Minitest::Test
         assert_equal binary_io.string, IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read.b
       end
 
+      # Rather than to the standard output, where the `.bz2` and zip streams, and `.enc` with `compress: false`, wrote it
+      # before IOStreams 3.1, or raise NoMethodError, as the `.zst`, `.xlsx`, `.encrypted` and PGP streams did.
+      it "writes the byte of an Integer and the first character of a String with #putc, like an IO, for the " \
+         "#{name.inspect} stream" do
+        output = StringIO.new(+"".b)
+        stdout, = capture_io do
+          IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+            text  = "abc"
+            float = 98.9
+
+            assert_same text, io.putc(text)
+            # The low byte, 0x2C, ",".
+            assert_equal 0x12C, io.putc(0x12C)
+            assert_same float, io.putc(float)
+            assert_equal 10, io.putc(10)
+          end
+        end
+
+        assert_empty stdout
+        assert_equal "a,b\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
+      end
+
+      # As `IO#putc` writes them on MRI, and `StringIO#putc` on every platform.
+      it "writes the whole first character of a String with #putc, and nothing for an empty String, like an IO, for " \
+         "the #{name.inspect} stream" do
+        if name == :enc && writer_options.fetch(:compress, true) && ::SymmetricEncryption.const_defined?(:IOStreams, false)
+          skip("symmetric-encryption 5 compresses `.enc` with a `Zlib::GzipWriter` of its own, which IOStreams does not " \
+               "wrap, whose #putc writes only the first byte of a character, and raises TypeError for an empty String")
+        end
+
+        output = StringIO.new(+"".b)
+        stdout, = capture_io do
+          IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+            empty = ""
+
+            assert_same empty, io.putc(empty)
+            io.putc("été")
+            io.putc("\n")
+          end
+        end
+
+        assert_empty stdout
+        assert_equal "é\n".b, IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read.b
+      end
+
+      # Rather than read the standard input, or the files that the command line names, as the methods of `Kernel` of the
+      # same names do, which the `.gz`, `.bz2`, zip and `.enc` streams called before IOStreams 3.1, or than wait for IOs,
+      # as `Kernel#select` does.
+      it "raises NoMethodError for the methods of an IO that read, rather than read the standard input, for the " \
+         "#{name.inspect} stream" do
+        stdin  = StringIO.new("not this\n")
+        output = StringIO.new(+"".b)
+        stdout, = capture_io do
+          with_stdin(stdin) do
+            IOStreams.stream(output).stream(name, **writer_options).writer do |io|
+              io.puts("id")
+
+              assert_raises(NoMethodError) { io.gets }
+              assert_raises(NoMethodError) { io.readline }
+              assert_raises(NoMethodError) { io.readlines }
+              assert_raises(NoMethodError) { io.select { true } }
+              assert_raises(NoMethodError) { io.p("a") }
+              assert_raises(NoMethodError) { io.pp("a") }
+            end
+          end
+        end
+
+        assert_empty stdout
+        assert_equal 0, stdin.pos
+        assert_equal "id\n", IOStreams.stream(StringIO.new(output.string)).stream(name, **reader_options).read
+      end
+
       it "writes nothing for an empty string, like an IO, for the #{name.inspect} stream" do
         output = StringIO.new(+"".b)
         IOStreams.stream(output).stream(name, **writer_options).writer do |io|
@@ -692,6 +799,55 @@ class StreamIOTest < Minitest::Test
       assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", IOStreams.stream(StringIO.new(output.string)).stream(:enc).read
     end
 
+    # Rather than write what is to be encrypted to the standard output, as symmetric-encryption 4's stream did before
+    # IOStreams 3.1, or read the standard input.
+    it "writes with #putc, and raises NoMethodError for the methods of an IO that read, for an uncompressed :enc stream" do
+      stdin  = StringIO.new("not this\n")
+      output = StringIO.new(+"".b)
+      stdout, = capture_io do
+        with_stdin(stdin) do
+          IOStreams.stream(output).stream(:enc, compress: false).writer do |io|
+            text = "été"
+
+            assert_same text, io.putc(text)
+            assert_equal "", io.putc("")
+            assert_equal 0x12C, io.putc(0x12C)
+            io.putc(10)
+
+            assert_raises(NoMethodError) { io.gets }
+            assert_raises(NoMethodError) { io.readlines }
+          end
+        end
+      end
+
+      assert_empty stdout
+      assert_equal 0, stdin.pos
+      assert_equal "é,\n".b, IOStreams.stream(StringIO.new(output.string)).stream(:enc).read.b
+    end
+
+    # As Ruby converts what `IO#putc` writes to an IO with an external encoding, such as `File.open(name, "w:UTF-16LE")`:
+    # a character of a String, and the byte of an ASCII character, while the encode stream takes any other byte to be in
+    # the encoding that it writes, see `IOStreams::Encode::Writer`.
+    it "converts what #putc writes to the encoding set with #encoding" do
+      output = StringIO.new(+"".b)
+      IOStreams.stream(output).encoding("UTF-16LE").writer do |io|
+        io.write("a")
+        io.putc(10)
+        io.putc("été")
+      end
+
+      assert_equal "a\x00\n\x00\xE9\x00".b, output.string
+
+      output = StringIO.new(+"".b)
+      IOStreams.stream(output).encoding("Windows-1252").writer do |io|
+        io.putc("été")
+        io.putc(0xE9)
+        io.putc(0x141)
+      end
+
+      assert_equal "\xE9\xE9A".b, output.string
+    end
+
     # Rather than the output stream below it, which `SymmetricEncryption::Writer#flush` returns, so that what was written
     # to it was not encrypted.
     it "returns itself from #flush, as IO#flush returns the IO, for an uncompressed :enc stream" do
@@ -749,6 +905,67 @@ class StreamIOTest < Minitest::Test
       end
 
       assert_equal "id,name\n1,Jack\n2,Jill\n3,Bob\n4,Ann\n5,Zoe\n", output.string
+    end
+
+    # Rather than write to the standard output, or read the standard input, as the methods of `Kernel` of the same names
+    # do, which `Delegator#method_missing` calls for a method that the stream that it wraps lacks.
+    it "writes with #putc, and raises NoMethodError for the methods of an IO that read, rather than read the standard " \
+       "input" do
+      stdin  = StringIO.new("not this\n")
+      output = StringIO.new(+"".b)
+      stdout, = capture_io do
+        with_stdin(stdin) do
+          with_bare_format do
+            IOStreams.stream(output).stream(:bare).writer do |io|
+              assert_instance_of IOStreams::Writable::Supplement, io
+              assert_equal 0x141, io.putc(0x141)
+              assert_equal "é", io.putc("é")
+              assert_equal "", io.putc("")
+              refute_respond_to io, :gets
+              assert_raises(NoMethodError) { io.gets }
+              assert_raises(NoMethodError) { io.readline }
+              assert_raises(NoMethodError) { io.readlines }
+              assert_raises(NoMethodError) { io.select { true } }
+              assert_raises(NoMethodError) { io.p("a") }
+              assert_raises(NoMethodError) { io.pp("a") }
+            end
+          end
+        end
+      end
+
+      assert_empty stdout
+      assert_equal 0, stdin.pos
+      assert_equal "Aé".b, output.string
+    end
+
+    it "raises NoMethodError for the methods of an IO that write, rather than write to the standard output" do
+      stdout, = capture_io do
+        with_bare_format do
+          IOStreams.stream(StringIO.new(text)).stream(:bare).reader do |io|
+            assert_instance_of IOStreams::ChunkReader::Supplement, io
+            refute_respond_to io, :puts
+            error = assert_raises(NoMethodError) { io.puts("a") }
+
+            assert_equal :puts, error.name
+            assert_same io, error.receiver
+            assert_raises(NoMethodError) { io.print("a") }
+            assert_raises(NoMethodError) { io.printf("%s", "a") }
+            assert_raises(NoMethodError) { io.putc("a") }
+            assert_raises(NoMethodError) { io.p("a") }
+            assert_raises(NoMethodError) { io.pp("a") }
+            assert_raises(NoMethodError) { io.select { true } }
+            assert_equal "id,name\n", io.gets
+          end
+        end
+      end
+
+      assert_empty stdout
+    end
+
+    # So that a method of IO that `Kernel` also has, which Ruby adds to IO, also raises.
+    it "raises NoMethodError for every method of an IO that Kernel also has" do
+      assert_empty((IO.public_instance_methods & Kernel.private_instance_methods) -
+                   IOStreams::Delegation::STANDARD_STREAM_METHODS)
     end
 
     it "responds to the methods of an IO that read" do
@@ -923,6 +1140,25 @@ class StreamIOTest < Minitest::Test
         assert_equal "a\r\n1\nb\nc\n", output.string
       end
 
+      it "keeps the #putc of the stream, and the methods of an IO that read that it has" do
+        output = StringIO.new
+        stream = Class.new(BareFormat::Output) do
+          def putc(object)
+            write("<#{object}>")
+            object
+          end
+
+          def gets
+            "its own line\n"
+          end
+        end.new(output)
+        supplement = IOStreams::Writable::Supplement.for(stream)
+
+        assert_equal "a", supplement.putc("a")
+        assert_equal "its own line\n", supplement.gets
+        assert_equal "<a>", output.string
+      end
+
       it "returns itself in place of the stream that a method of the stream returns, as IO#<< returns the IO" do
         output = StringIO.new
         stream = Class.new(BareFormat::Output) do
@@ -986,6 +1222,16 @@ class StreamIOTest < Minitest::Test
         end.new(StringIO.new)
 
         assert_equal :closed, IOStreams::ChunkReader::Supplement.for(stream).close
+      end
+
+      it "passes on a method of an IO that writes that the stream has" do
+        stream = Class.new(BareFormat::Input) do
+          def puts(*)
+            :its_own
+          end
+        end.new(StringIO.new)
+
+        assert_equal :its_own, IOStreams::ChunkReader::Supplement.for(stream).puts("a")
       end
 
       it "keeps the methods of an IO that read that the stream has, until a method that it supplies reads a block" do
@@ -1106,6 +1352,75 @@ class StreamIOTest < Minitest::Test
 
         assert_same rows, IOStreams::ChunkReader::Supplement.for(rows)
       end
+    end
+  end
+
+  # What it writes is compared with what `StringIO#putc` writes, which writes what `IO#putc` writes on MRI on every
+  # platform, while on JRuby `IO#putc` of a File writes only the first byte of a character of several bytes.
+  describe "IOStreams::Writable#putc" do
+    # A stream that includes Writable, which keeps what each write writes, with its encoding.
+    let(:stream) do
+      Class.new do
+        include IOStreams::Writable
+
+        attr_reader :written
+
+        def initialize
+          @written = []
+        end
+
+        private
+
+        def write_data(data)
+          @written << data
+          data.bytesize
+        end
+      end.new
+    end
+
+    it "writes what IO#putc writes, and returns the object" do
+      to_int = Class.new { def to_int = 66 }.new
+      # Whose own `#[]` IO#putc does not call.
+      subclass = Class.new(String) { def [](*) = "not this" }.new("qr")
+      objects  = [
+        65, 0x141, -1, 255, (2**31) - 1, -2**31, 66.9, Rational(131, 2), to_int, "abc", "é", "", subclass, "\xFFa",
+        "\xE9t\xE9".b.force_encoding("Windows-1252"), "ab".encode("UTF-16LE"), "\xE9".b
+      ]
+      objects.each do |object|
+        string_io = StringIO.new(+"".b)
+        string_io.putc(object)
+
+        assert_same object, stream.putc(object)
+        assert_equal string_io.string, stream.written.last.b, "for #{object.inspect}"
+      end
+    end
+
+    # So that a writer of text, such as the encode stream, converts an ASCII character, as Ruby converts it for an IO
+    # with an external encoding, and takes any other byte to be in the encoding that it writes.
+    it "writes the first character of a String in its encoding, and the byte of an Integer as US-ASCII text or as " \
+       "binary data" do
+      stream.putc("été")
+      stream.putc("\xE9t\xE9".b.force_encoding("Windows-1252"))
+      stream.putc("ab".encode("UTF-16LE"))
+      stream.putc(0x141)
+      stream.putc(0xE9)
+
+      assert_equal ["é", "\xE9".b.force_encoding("Windows-1252"), "a".encode("UTF-16LE"), "A", "\xE9".b], stream.written
+      assert_equal [Encoding::UTF_8, Encoding::Windows_1252, Encoding::UTF_16LE, Encoding::US_ASCII, Encoding::BINARY],
+                   stream.written.map(&:encoding)
+    end
+
+    # As IO#putc raises, also for an object that converts to a String, which it takes as it takes no other than an
+    # Integer.
+    it "raises like IO#putc for an object that is neither a String nor converts to an Integer, or too large" do
+      to_str = Class.new { def to_str = "a" }.new
+      [nil, Object.new, :a, true, to_str, 2**31, (-2**31) - 1, 2**64].each do |object|
+        expected = assert_raises(TypeError, RangeError) { StringIO.new(+"".b).putc(object) }
+        error    = assert_raises(expected.class) { stream.putc(object) }
+
+        assert_equal expected.message, error.message
+      end
+      assert_empty stream.written
     end
   end
 end
