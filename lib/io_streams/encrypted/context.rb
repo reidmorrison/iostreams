@@ -21,6 +21,10 @@ module IOStreams
       # The longest key, value and serialization, in bytes, which are counted by unsigned integers of 2 bytes.
       MAX_LENGTH = 65_535
 
+      # The key of the pair that holds the public key of a signed message, which the format reserves, see
+      # `IOStreams::Encrypted::Signature`.
+      PUBLIC_KEY = "aws-crypto-public-key"
+
       # Returns [IOStreams::Encrypted::Context] the context of the supplied serialization, in the order of its pairs.
       #
       # Raises [IOStreams::Errors::StreamFailure] tagged as `IOStreams::Errors::Corrupt` when it is not a serialized
@@ -95,6 +99,12 @@ module IOStreams
       # Returns [String] the serialization, as binary, frozen.
       def serialize
         @serialized
+      end
+
+      # Returns [String] the public key that verifies the signature of a signed message, as the Base64 text that the
+      # context holds under PUBLIC_KEY, or nil when it holds none.
+      def public_key
+        @pairs[PUBLIC_KEY]
       end
 
       # Returns [true|false] whether the context has no pairs.

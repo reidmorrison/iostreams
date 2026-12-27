@@ -8,7 +8,7 @@ require_relative "../test_helper"
 # - empty.txt.encrypted: no plaintext, in frames of 4096 bytes.
 # - text.txt.encrypted: text.txt, in frames of 4096 bytes, so in its final frame alone.
 # - test.csv.encrypted: test.csv, 138 bytes, in frames of 128 bytes, the shortest that Python writes.
-# - text_signed.txt.encrypted: text.txt in the signed suite 0x0578, which IOStreams does not read.
+# - text_signed.txt.encrypted: text.txt in the signed suite 0x0578, the SDK's default, in frames of 4096 bytes.
 # `rake encrypted_interop` checks more sizes, and both directions.
 class EncryptedPythonFilesTest < Minitest::Test
   describe "an .encrypted file that Python's AWS Encryption SDK wrote" do
@@ -58,9 +58,25 @@ class EncryptedPythonFilesTest < Minitest::Test
       assert_includes error.message, "the raw AES key \"python-2026-12\" of namespace \"iostreams-test\""
     end
 
-    it "raises Corrupt for one in the signed suite 0x0578" do
-      error = assert_raises(IOStreams::Errors::Corrupt) { read("text_signed.txt.encrypted") }
-      assert_includes error.message, "signed, with the algorithm suite 0x0578"
+    it "reads one in the signed suite 0x0578, verifying its signature" do
+      assert_equal File.binread(File.join(__dir__, "..", "files", "text.txt")),
+                   read("text_signed.txt.encrypted", context: {"purpose" => "iostreams test"})
+    end
+
+    it "raises Corrupt for one in the signed suite 0x0578 whose signature was changed, before its plaintext" do
+      message = File.binread(File.join(__dir__, "..", "files", "text_signed.txt.encrypted"))
+      message.setbyte(message.bytesize - 5, message.getbyte(message.bytesize - 5) ^ 1)
+      handed_on = String.new(encoding: Encoding::BINARY)
+      error     = assert_raises(IOStreams::Errors::Corrupt) do
+        IOStreams.stream(StringIO.new(message)).stream(:encrypted, keyring: keyring).reader do |io|
+          while (data = io.read(10))
+            handed_on << data
+          end
+        end
+      end
+
+      assert_includes error.message, "the signature in its footer does not verify"
+      assert_equal "".b, handed_on
     end
   end
 end
