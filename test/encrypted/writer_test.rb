@@ -193,7 +193,7 @@ class EncryptedWriterTest < Minitest::Test
         assert_equal "#{'a' * 20}#{'b' * 12}c\n", path.read
       end
 
-      it "flushes within a stream that has no #flush, such as that of a zip entry" do
+      it "flushes within a zip file" do
         path = IOStreams.path(dir, "people.csv.encrypted.zip")
         path.writer do |io|
           io.puts("id,name")
@@ -206,7 +206,7 @@ class EncryptedWriterTest < Minitest::Test
       end
 
       # The final frame ends the message, so a final frame written within the block would leave what follows it outside
-      # the message.
+      # the message, unless the stream takes no more, as it does once closed, see below.
       it "has no #finish, since only the writer writes the final frame, once the block returns" do
         path.writer do |io|
           io << ("a" * 20)
@@ -218,10 +218,11 @@ class EncryptedWriterTest < Minitest::Test
         assert_equal "#{'a' * 20}#{'b' * 20}", path.read
       end
 
-      # Asserts that every method of the stream that writes or flushes raises IOError, as `IO#write` and `IO#flush` do
-      # once the IO is closed, and that none of them writes to the output.
-      def assert_finished(stream, output)
-        message = output.string.dup
+      # Asserts that every method of the stream that writes or flushes raises IOError with the supplied message, as
+      # `IO#write` and `IO#flush` do once the IO is closed, and that none of them writes to the output.
+      def assert_finished(stream, output, message = "The stream of the .encrypted writer is finished, since its block " \
+                                                    "has ended: write to it only within the block")
+        written = output.string.dup
         calls   = [
           -> { stream << ("a" * 40) }, -> { stream.write("") }, -> { stream.write }, -> { stream.print },
           -> { stream.puts }, -> { stream.printf("a") }, -> { stream.flush }
@@ -229,10 +230,60 @@ class EncryptedWriterTest < Minitest::Test
         calls.each do |call|
           error = assert_raises(IOError) { call.call }
 
-          assert_equal "The stream of the .encrypted writer is finished, since its block has ended: write to it only " \
-                       "within the block", error.message
+          assert_equal message, error.message
         end
-        assert_equal message, output.string
+        assert_equal written, output.string
+      end
+
+      describe "#close" do
+        # An output stream that records what was written when it was flushed.
+        let :output do
+          Class.new(StringIO) do
+            attr_reader :flushed
+
+            def flush
+              @flushed = string.dup
+              self
+            end
+          end.new(+"".b)
+        end
+
+        it "writes the final frame at once, and flushes it, leaving the output stream open" do
+          stream = IOStreams.stream(output).stream(:encrypted, frame_length: 16).writer do |io|
+            io << ("a" * 20)
+
+            assert_nil io.close
+            assert_predicate io, :closed?
+            assert_equal output.string, output.flushed
+            assert_equal "a" * 20, read(output.string)
+            assert_nil io.close
+            assert_finished(io, output, "closed stream")
+            io
+          end
+
+          refute_predicate output, :closed?
+          assert_equal "a" * 20, read(output.string)
+          # Nothing more is written once the block returns, nor can be.
+          assert_finished(stream, output, "closed stream")
+        end
+
+        it "writes the final frame of no plaintext before anything is written" do
+          IOStreams.stream(output).stream(:encrypted).writer(&:close)
+
+          assert_equal "", read(output.string)
+        end
+
+        it "keeps the message complete when the block then raises" do
+          assert_raises(ArgumentError) do
+            IOStreams.stream(output).stream(:encrypted, frame_length: 16).writer do |io|
+              io << ("a" * 40)
+              io.close
+              raise(ArgumentError, "The source failed")
+            end
+          end
+
+          assert_equal "a" * 40, read(output.string)
+        end
       end
 
       it "raises once the block returns, rather than losing what is written, or writing it after the final frame" do

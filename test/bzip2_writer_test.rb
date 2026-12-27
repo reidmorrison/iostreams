@@ -106,6 +106,53 @@ class Bzip2WriterTest < Minitest::Test
       end
     end
 
+    # test/stream_io_test.rb checks that #close ends the data at once for every stream.
+    describe "#close of the stream supplied to a writer block" do
+      let :output do
+        Class.new(StringIO) do
+          attr_reader :flushed
+
+          # What was written when it was flushed.
+          def flush
+            @flushed = string.dup
+            self
+          end
+        end.new(+"".b)
+      end
+
+      # Which `Bzip2::FFI::Writer#close` does not, leaving the end of the data in the buffer of the File.
+      it "ends the bzip2 data at once, and flushes it to the output stream, which it leaves open" do
+        IOStreams.stream(output).stream(:bz2).writer do |io|
+          io.write("id,name\n")
+
+          assert_nil io.close
+          assert_predicate io, :closed?
+          assert_equal output.string, output.flushed
+          assert_equal "id,name\n", IOStreams.stream(StringIO.new(output.string)).stream(:bz2).read
+          # Does nothing once the stream is closed, as `IO#close` does, where the gem's raises IOError.
+          assert_nil io.close
+          # As the gem's writer raises.
+          error = assert_raises(IOError) { io.write("1,Jack\n") }
+
+          assert_equal "closed stream", error.message
+        end
+
+        refute_predicate output, :closed?
+      end
+
+      it "closes the output stream with autoclose: true, which flushes it, without flushing it once closed" do
+        IOStreams.stream(output).stream(:bz2, autoclose: true).writer do |io|
+          io.write("id,name\n")
+
+          assert_nil io.close
+          assert_predicate output, :closed?
+          assert_nil output.flushed
+        end
+
+        assert_equal "id,name\n", IOStreams.stream(StringIO.new(output.string)).stream(:bz2).read
+      end
+    end
+
     describe ".check" do
       it "accepts the block sizes and work factors of libbz2" do
         assert_nil IOStreams::Bzip2::Writer.check

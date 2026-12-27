@@ -88,6 +88,117 @@ class ZstdWriterTest < Minitest::Test
       end
     end
 
+    # test/stream_io_test.rb checks that the stream flushes before anything is written, twice in a row, and within a
+    # stream without #flush, and that #close ends the data at once, for every stream.
+    describe "the stream supplied to a writer block" do
+      # An output stream that counts its flushes, and records what was written when it was last flushed.
+      let :output do
+        Class.new(StringIO) do
+          attr_reader :flushes, :flushed
+
+          def flush
+            @flushes = (@flushes || 0) + 1
+            @flushed = string.dup
+            self
+          end
+        end.new(+"".b)
+      end
+
+      # Returns [String] the first block of data decompressed from the supplied zstd data, whose frame is not ended yet,
+      # which reading it all would raise for.
+      def decompressed_so_far(data)
+        IOStreams.stream(StringIO.new(data)).stream(:zst).reader { |io| io.readpartial(1_000_000) }
+      end
+
+      describe "#flush" do
+        it "writes what was written so far, ending the block of zstd, and flushes the output stream each time" do
+          IOStreams::Zstd::Writer.stream(output) do |io|
+            assert_same io, io.flush
+            assert_empty output.string
+
+            io.write("id,name\n")
+            before = output.string.bytesize
+
+            assert_same io, io.flush
+            assert_operator output.string.bytesize, :>, before
+            assert_equal output.string, output.flushed
+            assert_equal "id,name\n", decompressed_so_far(output.string)
+
+            # Nothing new to flush.
+            flushed = output.string.dup
+            io.flush
+
+            assert_equal flushed, output.string
+            io.write("1,Jack\n")
+          end
+
+          assert_equal 3, output.flushes
+          assert_equal "id,name\n1,Jack\n", ZstdLibrary.decompress(output.string)
+        end
+
+        it "raises IOError once the stream is closed, as IO#flush does" do
+          IOStreams::Zstd::Writer.stream(output) do |io|
+            io.close
+            error = assert_raises(IOError) { io.flush }
+
+            assert_equal "closed stream", error.message
+          end
+        end
+      end
+
+      describe "#close" do
+        it "ends the frame at once, flushing it to the output stream, which it leaves open" do
+          IOStreams::Zstd::Writer.stream(output) do |io|
+            io.write("id,name\n")
+
+            assert_nil io.close
+            assert_predicate io, :closed?
+            assert_equal output.string, output.flushed
+            assert_equal "id,name\n", ZstdLibrary.decompress(output.string)
+            assert_nil io.close
+            [-> { io.write("a") }, -> { io.write }, -> { io << "a" }, -> { io.puts("a") }].each do |call|
+              error = assert_raises(IOError) { call.call }
+
+              assert_equal "closed stream", error.message
+            end
+          end
+
+          refute_predicate output, :closed?
+          assert_equal "id,name\n", ZstdLibrary.decompress(output.string)
+        end
+
+        it "writes an empty frame before anything is written" do
+          IOStreams::Zstd::Writer.stream(output, &:close)
+
+          assert_equal "", ZstdLibrary.decompress(output.string)
+        end
+
+        it "writes no other frame once ending the frame failed, raising instead when the block returns" do
+          failing = Class.new(StringIO) do
+            attr_accessor :failing
+
+            def write(*)
+              raise(Errno::ENOSPC) if failing
+
+              super
+            end
+          end.new(+"".b)
+          error = assert_raises(IOError) do
+            IOStreams::Zstd::Writer.stream(failing) do |io|
+              io.write("id,name\n")
+              failing.failing = true
+              assert_raises(Errno::ENOSPC) { io.close }
+              assert_predicate io, :closed?
+              failing.failing = false
+            end
+          end
+
+          assert_equal "The zstd frame is not complete, since ending it with #close failed", error.message
+          assert_empty failing.string
+        end
+      end
+    end
+
     describe "level" do
       # Returns [String] the data compressed at the supplied level, or the default level when it is nil.
       def compress(data, level: nil)

@@ -32,6 +32,23 @@ class StreamCloseTest < Minitest::Test
         refute_predicate input, :closed?
         assert_equal data, result
       end
+
+      # As `IO#close` within the block ends the data, but the IO below belongs to the caller. The stream of PGP has no
+      # `#close`, since gpg's input ends once the block returns, and nor does the encode stream.
+      next if %i[encode gpg pgp].include?(name)
+
+      it "is not closed by #close of the stream that the #{name.inspect} writer yields" do
+        output = StringIO.new(+"")
+        apply.call(IOStreams.stream(output), writer_options).writer do |io|
+          io.write(data)
+          io.close
+
+          refute_predicate output, :closed?
+        end
+
+        refute_predicate output, :closed?
+        assert_equal data, apply.call(IOStreams.stream(StringIO.new(output.string)), reader_options).reader(&:read)
+      end
     end
   end
 end

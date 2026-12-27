@@ -99,6 +99,14 @@ module IOStreams
         flush
       end
 
+      # Writes the XML of the rows collected so far to the part of the worksheet, see BUFFER_SIZE.
+      def flush
+        return if @buffer.empty?
+
+        @output << @buffer
+        @buffer = +""
+      end
+
       private
 
       def add_cell(xml, value, index)
@@ -145,11 +153,6 @@ module IOStreams
         return time if time.utc_offset.zero?
 
         Time.utc(time.year, time.month, time.day, time.hour, time.min, time.sec + time.subsec)
-      end
-
-      def flush
-        @output << @buffer
-        @buffer = +""
       end
 
       def add_text(xml, text, index)

@@ -256,6 +256,103 @@ class XlsxWriterTest < Minitest::Test
       end
     end
 
+    # test/stream_io_test.rb checks that the stream flushes before anything is written, twice in a row, and within a
+    # stream without #flush, and that #close ends the data at once, for every stream.
+    describe "the stream supplied to a writer block" do
+      # An output stream that counts its flushes, and records what was written when it was last flushed.
+      let :output do
+        Class.new(StringIO) do
+          attr_reader :flushes, :flushed
+
+          def flush
+            @flushes = (@flushes || 0) + 1
+            @flushed = string.dup
+            self
+          end
+        end.new(+"".b)
+      end
+
+      describe "#flush" do
+        it "hands on the rows of the records written so far, and flushes the output stream each time" do
+          # Text that compresses little, less than the XML that the worksheet collects before it writes it, of which
+          # zlib's deflater then writes all but its last block, other than on JRuby, whose deflater holds all of it until
+          # the workbook is ended, see test/zip_writer_test.rb.
+          random = Random.new(1)
+          csv    = Array.new(300) { |i| "#{i},#{random.bytes(50).unpack1('H*')}\n" }.join
+          IOStreams::Xlsx::Writer.stream(output) do |io|
+            assert_same io, io.flush
+            io.write(csv)
+            before = output.string.bytesize
+
+            assert_same io, io.flush
+            assert_equal output.string, output.flushed
+            assert_operator output.string.bytesize, :>, before + 10_000 unless defined?(JRuby)
+            io.flush
+          end
+
+          assert_equal 3, output.flushes
+          assert_equal CSV.parse(csv), read_rows(output.string)
+        end
+
+        it "holds a record that is not complete, until the rest of it is written" do
+          data = write(output) do |io|
+            io.write("id,na")
+            io.flush
+            io.write("me\n1,\"Jack\n")
+            io.flush
+            io.write("Jones\"\n")
+          end
+
+          assert_equal [%w[id name], %W[1 Jack\nJones]], read_rows(data)
+        end
+
+        it "raises IOError once the stream is closed, as IO#flush does" do
+          IOStreams::Xlsx::Writer.stream(output) do |io|
+            io.close
+            error = assert_raises(IOError) { io.flush }
+
+            assert_equal "closed stream", error.message
+          end
+        end
+      end
+
+      describe "#close" do
+        it "writes the last record and ends the workbook at once, flushing it to the output stream, which it leaves open" do
+          IOStreams::Xlsx::Writer.stream(output) do |io|
+            io.write("id,name\n1,Jack")
+
+            assert_nil io.close
+            assert_predicate io, :closed?
+            assert_equal output.string, output.flushed
+            assert_equal [%w[id name], %w[1 Jack]], read_rows(output.string)
+            assert_nil io.close
+            [-> { io.write("2,Jill\n") }, -> { io.write }, -> { io << "a" }, -> { io.puts("a") }].each do |call|
+              error = assert_raises(IOError) { call.call }
+
+              assert_equal "closed stream", error.message
+            end
+          end
+
+          refute_predicate output, :closed?
+          # Nothing more is written once the block returns.
+          assert_equal output.flushed, output.string
+        end
+
+        it "raises for a last record that ends within a quoted value, writing no workbook" do
+          error = assert_raises(CSV::MalformedCSVError) do
+            IOStreams::Xlsx::Writer.stream(output) do |io|
+              io.write("id,name\n1,\"Jack")
+              io.close
+            end
+          end
+
+          assert_kind_of IOStreams::Errors::RowError, error
+          assert_equal 2, error.line_number
+          assert_raises(IOStreams::Errors::Corrupt) { read_rows(output.string) }
+        end
+      end
+    end
+
     describe "via a path" do
       it "writes and reads rows" do
         IOStreams.path(file_name).writer(:array) do |io|

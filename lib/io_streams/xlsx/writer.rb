@@ -130,13 +130,17 @@ module IOStreams
       # The stream supplied to the block responds to the methods of an IO that write, see `IOStreams::Writable`, and
       # expects CSV text in UTF-8. Each CSV record is parsed into a row, so a quoted value can contain a newline. A record
       # whose quoting is not valid raises the csv gem's `CSV::MalformedCSVError`, tagged as an
-      # `IOStreams::Errors::RowError` that names the line of the CSV text that the record starts on, see #add_row.
+      # `IOStreams::Errors::RowError` that names the line of the CSV text that the record starts on, see #add_row. It also
+      # responds to `#flush` and `#close`, see #flush and #close.
       #
       # A workbook is written even when nothing is, with an empty worksheet.
       #
+      # The output stream is not closed, since it belongs to the caller, also when the block closes the stream.
+      #
       # The workbook is ended when the block returns, including when it leaves early, such as with `break`, so that
       # what was written is a complete workbook. It is not ended when the block raises, or its thread is killed, so
-      # that the output is not a workbook that can be read.
+      # that the output is not a workbook that can be read, unless the block closed the stream first, which ends it at
+      # once, see #close.
       def self.stream(output_stream, sheet_name: "Sheet1", auto_format: false, use_shared_strings: false, rows: false,
                       text_columns: nil, time_columns: nil, number_columns: nil, macro_enabled: false)
         check(sheet_name: sheet_name, auto_format: auto_format, use_shared_strings: use_shared_strings,
@@ -148,9 +152,9 @@ module IOStreams
         # value of the CSV text is text, which `auto_format` formats, see RowsWriter.
         rows_writer = RowsWriter.new(workbook.worksheet, auto_format: auto_format, text_columns: text_columns,
                                                          time_columns: time_columns, number_columns: number_columns)
-        writer      = rows ? rows_writer : new(rows_writer)
+        writer      = rows ? rows_writer : new(rows_writer, workbook)
         finish      = lambda do
-          writer.finish
+          rows ? writer.finish : writer.__send__(:complete)
           # Ends the zip file without closing the output stream.
           workbook.close
         rescue Exception # rubocop:disable Lint/RescueException -- releases the part whatever ends the finish
@@ -160,12 +164,19 @@ module IOStreams
         Utils.finish_or_abort(finish: finish, abort: -> { workbook.abort }) { yield(writer) }
       end
 
-      # The supplied rows writer, `IOStreams::Xlsx::RowsWriter`, receives each row that is written.
-      def initialize(worksheet)
-        super
-        @buffer  = String.new(encoding: Encoding::BINARY)
-        @scanned = 0
-        @quotes  = 0
+      # Parameters
+      #   rows_writer: [IOStreams::Xlsx::RowsWriter]
+      #     Receives each row that is written.
+      #
+      #   workbook: [IOStreams::Xlsx::WorkbookWriter]
+      #     The workbook of the rows, which is flushed and closed, see #flush and #close.
+      def initialize(rows_writer, workbook)
+        super(rows_writer)
+        @workbook = workbook
+        @closed   = false
+        @buffer   = String.new(encoding: Encoding::BINARY)
+        @scanned  = 0
+        @quotes   = 0
         # The line of the CSV text that the next record starts on, and the line breaks within the quoted values of the
         # record being read, so that a record that cannot be parsed names its line, see #add_row.
         @line_number = 1
@@ -185,7 +196,68 @@ module IOStreams
         @buffer = String.new(encoding: Encoding::BINARY)
       end
 
+      # Like `IO#flush`: hands the rows of the CSV records written so far on to the workbook, and the workbook what it can
+      # write of them, see `IOStreams::Xlsx::WorkbookWriter#flush`, and flushes the output stream, when it has `#flush`.
+      # A record that is not complete stays until the rest of it is written, since a row is written whole, and a
+      # workbook can only be read once it is complete, so a flush does not make what was written so far readable, but
+      # hands it on, such as to a slow upload. Can be called at any time, including before anything is written.
+      # Returns self, as `IO#flush` returns the IO.
+      #
+      # Raises IOError once the stream is closed, as `IO#flush` does.
+      def flush
+        check_open
+        @workbook.flush
+        self
+      end
+
+      # Like `IO#close`: writes the last record, ends the workbook at once, so that the output holds a complete workbook
+      # of what was written, even when the block then raises, and flushes the output stream, when it has `#flush`, as
+      # `IO#close` flushes what it holds, after which nothing more can be written, see #write. Returns nil, as `IO#close`
+      # does, and does nothing once the stream is closed. The writer ends the workbook itself once the block returns, so
+      # the block need not close the stream.
+      #
+      # The stream is closed even when this raises, as an IO is closed when its `#close` raises: for a last record that
+      # ends within a quoted value, see #finish, or when ending the workbook fails, such as when the output stream fails,
+      # see `IOStreams::Xlsx::WorkbookWriter#close`. The writer then raises once the block returns, even when the block
+      # rescued it, so that the output is not kept as a complete workbook.
+      #
+      # Leaves the output stream open, since it belongs to the caller.
+      def close
+        return if closed?
+
+        @closed = true
+        finish
+        @workbook.close
+        @workbook.flush
+        nil
+      end
+
+      # Returns [true|false] whether the stream is closed, see #close, or the block of the writer has returned.
+      def closed?
+        @closed
+      end
+
+      # Like `IO#write`, see `IOStreams::Writable#write`. Raises IOError once the stream is closed, even for no objects,
+      # as `IO#write` does.
+      def write(*objects)
+        check_open
+        super
+      end
+
       private
+
+      # Writes the last record once the block returns, unless #close wrote it, and closes the stream, so that a write
+      # once the block has returned raises, as it does once the block closed it, rather than adding a row to a workbook
+      # that has ended. Raises as #finish does, also when #close raised for the last record, which it still holds.
+      def complete
+        @closed = true
+        finish
+      end
+
+      # Raises IOError once the stream is closed, as an IO does.
+      def check_open
+        raise(IOError, "closed stream") if closed?
+      end
 
       # Write CSV text, which can end part way through a record, since the rest of the record is written next.
       # Returns [Integer] the number of bytes written.

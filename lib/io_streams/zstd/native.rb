@@ -101,6 +101,7 @@ module IOStreams
         def initialize(output_stream, level: nil)
           @output_stream = output_stream
           @zstd          = level.nil? ? ::Zstd::StreamingCompress.new : ::Zstd::StreamingCompress.new(level: level)
+          @finished      = false
         end
 
         def write(data)
@@ -108,8 +109,24 @@ module IOStreams
           @output_stream.write(compressed) unless compressed.empty?
         end
 
-        # Writes the end of the zstd frame, without closing the output stream, which belongs to the caller.
+        # Writes what zstd holds of the data written so far to the output stream, ending the block in progress, unless
+        # the frame is finished, see #finish, and flushes the output stream, when it has `#flush`. zstd writes nothing
+        # before anything is written, or when nothing was written since the last flush.
+        def flush
+          unless @finished
+            compressed = @zstd.flush
+            @output_stream.write(compressed) unless compressed.empty?
+          end
+          @output_stream.flush if @output_stream.respond_to?(:flush)
+        end
+
+        # Writes the end of the zstd frame, without closing the output stream, which belongs to the caller. Only once,
+        # also when writing it raises, since zstd has ended the frame, and would end a new, empty one, which a reader
+        # would take for the end of the data.
         def finish
+          return if @finished
+
+          @finished = true
           @output_stream.write(@zstd.finish)
         end
 
