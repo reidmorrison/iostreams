@@ -86,7 +86,8 @@ class TestHTTPServer
   def self.response(status, body: "", headers: {}, chunked: false)
     reason = {200 => "OK", 201 => "Created", 204 => "No Content", 206 => "Partial Content", 301 => "Moved Permanently", 302 => "Found",
               307 => "Temporary Redirect", 308 => "Permanent Redirect", 401 => "Unauthorized",
-              404 => "Not Found", 405 => "Method Not Allowed", 410 => "Gone", 500 => "Internal Server Error"}[status]
+              404 => "Not Found", 405 => "Method Not Allowed", 410 => "Gone", 412 => "Precondition Failed",
+              416 => "Range Not Satisfiable", 500 => "Internal Server Error"}[status]
     length = chunked ? {"Transfer-Encoding" => "chunked"} : {"Content-Length" => body.bytesize.to_s}
     all    = length.merge("Connection" => "close").merge(headers)
     lines  = ["HTTP/1.1 #{status} #{reason}"]

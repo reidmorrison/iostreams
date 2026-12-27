@@ -687,6 +687,14 @@ module IOStreams
       end
     end
 
+    # Yields the source of the bytes that this path stores, which reads their ranges, see `IOStreams::RangeSource` and
+    # `IOStreams::Stream#read` with `range:`. Each path class of IOStreams reads only the bytes of each range from its
+    # store. A path class registered with `IOStreams.register_scheme` reads its bytes as stored, from the start, as it
+    # reads the whole file, and those before a range are discarded, see `IOStreams::IORanges`.
+    def open_ranges
+      without_streams.reader { |io| yield(IOStreams::IORanges.new(io)) }
+    end
+
     # Returns [true|false] whether a child found by `#each_child` is within the allowed paths, logging it when it is not.
     def allowed_child?(child)
       return true if child.allowed?

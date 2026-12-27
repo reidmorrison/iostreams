@@ -10,6 +10,7 @@ module IOStreams
       autoload :BodyReader, "io_streams/paths/http/body_reader"
       autoload :ContentCoding, "io_streams/paths/http/content_coding"
       autoload :Failure, "io_streams/paths/http/failure"
+      autoload :Ranges, "io_streams/paths/http/ranges"
       autoload :Redirect, "io_streams/paths/http/redirect"
 
       attr_reader :username, :password, :http_redirect_count, :url
@@ -376,6 +377,36 @@ module IOStreams
         end
       end
 
+      # Yields the source of the bytes of the file, as it is stored, which asks the server for each range, see `Ranges`.
+      #
+      # Raises ArgumentError for a Range supplied with `headers:`, which already chooses the bytes to read, before any
+      # request.
+      #
+      # Each request asks for the bytes as they are stored, see #build_request. For a file whose body is decoded when it
+      # is read whole, see #compress_in_transit?, a response that holds bytes of the file with a Content-Encoding, such
+      # as gzip, raises `IOStreams::Errors::CommunicationsFailure` before they are read, see `ContentCoding.check_range`.
+      # Otherwise, such as with #raw, for a compressed or encrypted file, or with an Accept-Encoding supplied with
+      # `headers:`, its Content-Encoding belongs to the file as it is stored, and the range is read as it is sent, as the
+      # whole file is. A 416, for a range that starts at or after the end of the bytes as stored, holds none of the file,
+      # and its headers describe the error rather than the file, so it is read as having no bytes, see `Ranges`, also for
+      # a file stored encoded, whose 416 the server measures against the encoded bytes.
+      def open_ranges
+        if supplied_header("range")
+          raise(ArgumentError, "A range of #{display_name} cannot be read with the Range header supplied with headers:, " \
+                               "which already chooses the bytes to read")
+        end
+
+        request = lambda do |range_headers, on_response, &each_chunk|
+          send_request(Net::HTTP::Get, url, http_redirect_count, range_headers: range_headers) do |response|
+            next unless on_response.call(response)
+
+            ContentCoding.check_range(response, display_name) if compress_in_transit?
+            read_body(response, &each_chunk)
+          end
+        end
+        yield(Ranges.new(request))
+      end
+
       # Write a file using an http put.
       #
       # For example:
@@ -409,9 +440,15 @@ module IOStreams
       # The block is part of the request, such as downloading the response, so a failure of the connection within it is
       # tagged as a failure of the request, see `#failure_kind`.
       #
+      # The `range_headers`, such as `Range` and `If-Match`, ask for a range of the file as it is stored, see `Ranges`,
+      # and are sent to every host, like an Accept-Encoding, since they hold no credential. A 416 Range Not Satisfiable is
+      # then passed to the block, as a response without any bytes of the file, since the range starts at or after its
+      # end.
+      #
       # A redirect is followed once the connection that returned it is closed, so that the connection is not held open
       # while the block reads the body of the next one.
-      def send_request(request_class, uri, http_redirect_count, body_file_name: nil, allow_missing: false, &block)
+      def send_request(request_class, uri, http_redirect_count, body_file_name: nil, allow_missing: false,
+                       range_headers: nil, &block)
         uri      = URI.parse(uri) unless uri.is_a?(URI)
         result   = nil
         redirect = nil
@@ -420,7 +457,7 @@ module IOStreams
 
         tag_failure do
           Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https") do |http|
-            request = build_request(request_class, uri)
+            request = build_request(request_class, uri, range_headers)
             body    = body_file_name ? ::File.open(body_file_name, "rb") : nil
             if body
               request.body_stream    = body
@@ -441,7 +478,8 @@ module IOStreams
                   break
                 end
 
-                raise_failure(response, uri) unless response.is_a?(Net::HTTPSuccess)
+                beyond_end = range_headers && response.code == "416"
+                raise_failure(response, uri) unless response.is_a?(Net::HTTPSuccess) || beyond_end
 
                 result = block.call(response)
               end
@@ -452,7 +490,8 @@ module IOStreams
         end
         return result unless redirect
 
-        send_request(request_class, redirect, http_redirect_count - 1, body_file_name:, allow_missing:, &block)
+        send_request(request_class, redirect, http_redirect_count - 1,
+                     body_file_name:, allow_missing:, range_headers:, &block)
       end
 
       # Returns [Module] the kind of failure that an exception raised by a request means, see `Failure.kind`.
@@ -469,6 +508,9 @@ module IOStreams
             "Invalid URL: #{loggable(uri)}"
           when Net::HTTPUnauthorized
             "Authorization Required: Invalid :username or :password."
+          when Net::HTTPPreconditionFailed
+            "Precondition Failed: #{loggable(uri)} no longer matches the If-Match of the request, such as a file that " \
+            "changed since its first range was read"
           else
             "Invalid response code: #{response.code}"
           end
@@ -478,16 +520,19 @@ module IOStreams
       end
 
       # Returns [Net::HTTPRequest] the request, with the supplied headers and credentials
-      # when it is sent to the original host, and its Accept-Encoding, see #accept_encoding.
-      def build_request(request_class, uri)
+      # when it is sent to the original host, and its Accept-Encoding, see #accept_encoding, or with the headers of a
+      # range, see #send_request, which asks for the file as it is stored, since a range of a body that the server
+      # compressed cannot be decompressed on its own.
+      def build_request(request_class, uri, range_headers = nil)
         # Only send headers and credentials to the original host to avoid leaking them via a redirect.
         original        = redirects.same_origin?(uri)
-        accept_encoding = accept_encoding(request_class)
+        accept_encoding = range_headers ? ContentCoding::IDENTITY : accept_encoding(request_class)
         # Supplied when the request is created, so that Net::HTTP never decodes the body.
         request         = request_class.new(uri, accept_encoding ? {"Accept-Encoding" => accept_encoding} : nil)
         (original ? headers : {}).each do |name, value|
           request[name] = value unless accept_encoding && name.casecmp?("accept-encoding")
         end
+        range_headers&.each { |name, value| request[name] = value }
         request.basic_auth(username, password) if original && username
         request
       end

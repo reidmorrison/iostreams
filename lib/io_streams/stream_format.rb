@@ -19,11 +19,17 @@ module IOStreams
     # The arguments of an extension whose data is the same as that of the other extensions of its format.
     NO_ARGUMENTS = {}.freeze
 
+    # The methods that this module gives a format for IOStreams' own use, which a format that answers every other method
+    # itself, rather than extending this module, need not answer, see .missing_methods, so that it still registers. A
+    # format that does not answer them reads no ranges of its data, see `IOStreams::RangePipeline#check`.
+    INTERNAL_METHODS = %i[open_ranges reads_ranges?].freeze
+
     # Returns [Array<Symbol>] the methods that a format registered with `IOStreams.register_extension` must respond to,
     # but the supplied format does not: those that it answers itself, see `FORMAT_METHODS`, and those that extending
-    # this module gives it.
+    # this module gives it, other than INTERNAL_METHODS.
     def self.missing_methods(format)
-      (FORMAT_METHODS + public_instance_methods(false).sort).reject { |name| format.respond_to?(name) }
+      methods = FORMAT_METHODS + (public_instance_methods(false) - INTERNAL_METHODS).sort
+      methods.reject { |name| format.respond_to?(name) }
     end
 
     # Returns [Array<Symbol>] the options that the class reading (type: :reader) or writing (:writer) this
@@ -170,6 +176,30 @@ module IOStreams
     # `IOStreams::Xlsx.extension_arguments`.
     def extension_arguments(_type, _name)
       NO_ARGUMENTS
+    end
+
+    # Internal: returns [true|false] whether this format reads a range of its data from ranges of the bytes below it,
+    # without reading the bytes before the range, see #open_ranges. False by default, since a compressed format, such as
+    # gzip, can only find a byte of its data by reading every byte before it, so a range of the data of a path through
+    # its stream raises ArgumentError before anything is opened, see `IOStreams::RangePipeline#check`. A format that
+    # can, such as one of authenticated frames of a fixed length, answers true and reads its ranges in #open_ranges.
+    def reads_ranges?
+      false
+    end
+
+    # Internal: yields a source of the data of this format, see `IOStreams::RangeSource`, which reads each range of its
+    # data that it is asked for by reading ranges of the supplied source, the bytes below it, such as its header and then
+    # the parts of its data that the range covers. Returns the result of the block.
+    #
+    # The options are validated, and only those that its reader uses are supplied to it, as for #open_stream, which
+    # describes the other parameters, to the `.open_ranges` of its reader class, which yields the source of its data.
+    #
+    # Raises NotImplementedError unless the format reads ranges, see #reads_ranges?.
+    def open_ranges(source, options, name:, file_name: nil, display_name: nil, &)
+      raise(NotImplementedError, "The #{name.inspect} stream does not read ranges of its data") unless reads_ranges?
+
+      klass = registered_class(:reader, name)
+      klass.open_ranges(source, **stream_arguments(:reader, options, name, file_name, nil, display_name: display_name), &)
     end
 
     private

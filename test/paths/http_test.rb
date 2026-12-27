@@ -2,6 +2,7 @@
 
 require_relative "../test_helper"
 require_relative "../http_server"
+require_relative "../range_cases"
 require "socket"
 require "base64"
 require "csv"
@@ -548,6 +549,301 @@ module Paths
             assert_equal csv, IOStreams.path(data_url).read
             assert_equal ["gzip"], accept_encodings
             assert_equal ["gzip"], accept_encodings(@other)
+          end
+        end
+
+        describe "reading a range" do
+          let(:files) { {} }
+
+          # Serves the bytes of each file in `files` by its path as stored, answering a Range header as a server does,
+          # with 206 Partial Content and the range, or 416 Range Not Satisfiable for one that starts at or after the end,
+          # unless it ignores ranges, when it sends the whole file with 200 OK, and 404 for any other path. With a
+          # `content_encoding`, it sends the bytes as stored with that Content-Encoding, whatever the request accepts,
+          # as S3 does for an object stored with one.
+          def start_range_server(ignore_ranges: false, etag: nil, content_encoding: nil)
+            start_server do |path, request|
+              data = files[path]
+              next TestHTTPServer.response(404) unless data
+
+              headers = etag ? {"ETag" => etag} : {}
+              # Of the bytes of the file, not the error of a 416.
+              stored  = content_encoding ? headers.merge("Content-Encoding" => content_encoding) : headers
+              range   = request[:headers]["range"]
+              next TestHTTPServer.response(200, body: data, headers: stored) if range.nil? || ignore_ranges
+
+              first, last = range.delete_prefix("bytes=").split("-", 2).map { |offset| Integer(offset) unless offset.empty? }
+              if first >= data.bytesize
+                next TestHTTPServer.response(416, headers: headers.merge("Content-Range" => "bytes */#{data.bytesize}"))
+              end
+
+              last = [last || data.bytesize, data.bytesize - 1].min
+              TestHTTPServer.response(206, body:    data.byteslice(first..last),
+                                           headers: stored.merge("Content-Range" => "bytes #{first}-#{last}/#{data.bytesize}"))
+            end
+          end
+
+          def range_path(data)
+            name        = "/file#{files.size}.bin"
+            files[name] = data
+            start_range_server(**range_server_options) unless @server
+            IOStreams.path("#{@server.base_url}#{name}")
+          end
+
+          def missing_range_path
+            start_range_server(**range_server_options) unless @server
+            IOStreams.path("#{@server.base_url}/missing.bin")
+          end
+
+          # Returns [Array<String>] the Range header of each request that the server received.
+          def ranges_requested
+            @server.requests.map { |request| request[:headers]["range"] }
+          end
+
+          describe "from a server that answers a Range" do
+            let(:range_server_options) { {} }
+
+            include RangeCases
+
+            it "asks for the range of the file as it is stored" do
+              path = range_path("0123456789abcdefghij")
+
+              assert_equal "345", path.read(range: 3..5)
+              assert_equal "cdefghij", path.read(range: 12..)
+              assert_equal ["bytes=3-5", "bytes=12-"], ranges_requested
+              assert_equal(%w[identity identity], @server.requests.map { |request| request[:headers]["accept-encoding"] })
+            end
+
+            it "asks for the first byte of a range of no bytes, so that a file that does not exist raises" do
+              assert_equal "", range_path("0123456789").read(range: 3...3)
+              assert_equal ["bytes=3-3"], ranges_requested
+            end
+
+            it "makes no request for a range through a stream" do
+              path = IOStreams.path("#{range_path('abc').to_s.delete_suffix('.bin')}.csv.gz")
+
+              assert_raises(ArgumentError) { path.read(range: 0..3) }
+              assert_empty @server.requests
+            end
+
+            it "raises ArgumentError for a Range supplied with headers:, before any request" do
+              path  = IOStreams.path(range_path("0123456789").to_s, headers: {"Range" => "bytes=0-3"})
+              error = assert_raises(ArgumentError) { path.read(range: 0..1) }
+
+              assert_includes error.message, "cannot be read with the Range header supplied with headers:"
+              assert_empty @server.requests
+            end
+
+            it "asks for the range again after a redirect" do
+              target = range_path("0123456789")
+              @other = @server
+              start_server { |_path| TestHTTPServer.response(302, headers: {"Location" => target.to_s}) }
+
+              assert_equal "345", IOStreams.path("#{@server.base_url}/redirect").read(range: 3..5)
+              assert_equal ["bytes=3-5"], ranges_requested
+              assert_equal(["bytes=3-5"], @other.requests.map { |request| request[:headers]["range"] })
+            end
+          end
+
+          describe "from a server that ignores a Range, and sends the whole file" do
+            let(:range_server_options) { {ignore_ranges: true} }
+
+            include RangeCases
+
+            it "reads and discards the bytes before the range" do
+              data = Random.new(42).bytes(200_000)
+
+              assert_equal data.byteslice(150_000, 10), range_path(data).read(range: 150_000...150_010)
+            end
+
+            it "applies maximum_file_size: to the bytes that it sends" do
+              path = IOStreams.path(range_path("0123456789").to_s, maximum_file_size: 5)
+
+              assert_raises(IOStreams::Errors::CommunicationsFailure) { path.read(range: 8..9) }
+            end
+          end
+
+          describe "from a server that sends the bytes as stored with their Content-Encoding, as S3 does" do
+            let(:csv) { "a,b\n#{"1,2\n" * 100}" }
+            let(:gzipped) { Zlib.gzip(csv) }
+
+            # Returns [String] the url of a file that the server stores as the supplied data.
+            def stored_url(name, data = gzipped, **options)
+              files["/#{name}"] = data
+              start_range_server(**options) unless @server
+              "#{@server.base_url}/#{name}"
+            end
+
+            def encoded_failure(url, content_encoding = "gzip")
+              "Cannot read a range of #{url}, which the server sent with the Content-Encoding #{content_encoding.inspect}, " \
+                "since a range of an encoded body is not the range of the file that reading the whole file returns. To " \
+                "read a range of the bytes as they are sent, supply headers: {\"Accept-Encoding\" => \"identity\"}"
+            end
+
+            it "raises for a 206 with a Content-Encoding, before the block runs, for a file that reading whole decodes" do
+              url = stored_url("data.csv", content_encoding: "gzip")
+
+              assert_equal csv, IOStreams.path(url).read
+              [0..9, 10.., 3...3].each do |range|
+                called = false
+                error  = assert_raises(IOStreams::Errors::CommunicationsFailure) do
+                  IOStreams.path(url).reader(range: range) { |_io| called = true }
+                end
+                refute called
+                assert_equal encoded_failure(url), error.message
+                refute_kind_of IOStreams::Errors::StorageError, error
+              end
+              assert_equal [nil, "bytes=0-9", "bytes=10-", "bytes=3-3"], ranges_requested
+            end
+
+            it "raises for a Content-Encoding in any case, and one that it cannot decode" do
+              %w[GZIP br].each do |content_encoding|
+                url = stored_url("data.csv", content_encoding: content_encoding)
+
+                error = assert_raises(IOStreams::Errors::CommunicationsFailure) { IOStreams.path(url).read(range: 0..9) }
+                assert_equal encoded_failure(url, content_encoding), error.message
+                @server.shutdown
+                @server = nil
+              end
+            end
+
+            it "raises for a 200 with a Content-Encoding, from a server that ignores the range" do
+              url = stored_url("data", ignore_ranges: true, content_encoding: "gzip")
+
+              error = assert_raises(IOStreams::Errors::CommunicationsFailure) { IOStreams.path(url).read(range: 5..9) }
+              assert_equal encoded_failure(url), error.message
+            end
+
+            it "reads a range of no Content-Encoding, or one that means the body is not encoded" do
+              ["identity", "IDENTITY", " none ", ""].each do |content_encoding|
+                url = stored_url("data.csv", csv, content_encoding: content_encoding)
+
+                assert_equal csv.byteslice(4..9), IOStreams.path(url).read(range: 4..9), content_encoding.inspect
+                @server.shutdown
+                @server = nil
+              end
+            end
+
+            it "reads a range as it is sent with #raw, as the whole file is" do
+              url = stored_url("data.csv", content_encoding: "gzip")
+
+              assert_equal gzipped.byteslice(0..9), IOStreams.path(url).raw.read(range: 0..9)
+              assert_equal gzipped, IOStreams.path(url).raw.read.b
+            end
+
+            it "reads a range of a compressed file as it is sent, as its stream reads the whole file" do
+              url    = stored_url("data.csv.gz", content_encoding: "gzip")
+              ranges = IOStreams.path(url).send(:open_ranges) do |source|
+                [source.size, source.read(IOStreams::ByteRange.new(0, 10)), source.read(IOStreams::ByteRange.new(10))]
+              end
+
+              assert_equal [gzipped.bytesize, gzipped.byteslice(0...10), gzipped.byteslice(10..)], ranges
+              assert_equal gzipped.byteslice(0..9), IOStreams.path(url).raw.read(range: 0..9)
+              assert_equal csv, IOStreams.path(url).read
+            end
+
+            it "reads a range as it is sent with an Accept-Encoding supplied with headers:, as the whole file is" do
+              url  = stored_url("data.csv", content_encoding: "gzip")
+              path = IOStreams.path(url, headers: {"Accept-Encoding" => "identity"})
+
+              assert_equal gzipped.byteslice(0..9), path.read(range: 0..9)
+              assert_equal gzipped, path.read.b
+            end
+          end
+
+          describe "the ranges that a stream format asks for in turn" do
+            let(:range_server_options) { {etag: %("v1")} }
+
+            it "knows the size of the file, and names the ETag of the first response in each later request" do
+              path = range_path("0123456789")
+              read = path.send(:open_ranges) do |source|
+                [source.size, source.read(IOStreams::ByteRange.new(2, 4)), source.read(IOStreams::ByteRange.new(8))]
+              end
+
+              assert_equal [10, "23", "89"], read
+              assert_equal ["bytes=0-0", "bytes=2-3", "bytes=8-"], ranges_requested
+              assert_equal([nil, %("v1"), %("v1")], @server.requests.map { |request| request[:headers]["if-match"] })
+            end
+
+            it "raises when the file no longer matches the ETag, rather than mix two files" do
+              path = range_path("0123456789")
+              start = @server
+              @server = TestHTTPServer.new do |_path, request|
+                if request[:headers]["if-match"]
+                  TestHTTPServer.response(412)
+                else
+                  TestHTTPServer.response(206, body: "0", headers: {"Content-Range" => "bytes 0-0/10", "ETag" => %("v1")})
+                end
+              end
+              start.shutdown
+              path = IOStreams.path("#{@server.base_url}#{URI.parse(path.to_s).path}")
+
+              error = assert_raises(IOStreams::Errors::CommunicationsFailure) do
+                path.send(:open_ranges) do |source|
+                  source.size
+                  source.read(IOStreams::ByteRange.new(2, 4))
+                end
+              end
+              assert_includes error.message, "no longer matches the If-Match of the request"
+            end
+
+            it "does not know the size from a server that does not tell it" do
+              start_server { |_path| TestHTTPServer.response(200, body: "0123456789", chunked: true) }
+
+              assert_nil(IOStreams.path("#{@server.base_url}/file.bin").send(:open_ranges, &:size))
+            end
+          end
+
+          it "raises when the server sends a range that starts after the one requested" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "56", headers: {"Content-Range" => "bytes 5-6/10"})
+            end
+            error = assert_raises(IOStreams::Errors::CommunicationsFailure) do
+              IOStreams.path("#{@server.base_url}/file.bin").read(range: 3..6)
+            end
+
+            assert_includes error.message, "The server sent the bytes from 5, rather than from 3"
+          end
+
+          it "reads a range that starts after the start of the range that the server sends" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "23456", headers: {"Content-Range" => "bytes 2-6/10"})
+            end
+
+            assert_equal "456", IOStreams.path("#{@server.base_url}/file.bin").read(range: 4..6)
+          end
+
+          it "raises when the server sends a range that ends before the one requested, or the file, does" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "01234", headers: {"Content-Range" => "bytes 0-4/20"})
+            end
+            path = IOStreams.path("#{@server.base_url}/file.bin")
+
+            error = assert_raises(IOStreams::Errors::CommunicationsFailure) { path.read(range: 0..9) }
+            assert_includes error.message, "The server sent the bytes to 4, rather than to 9"
+
+            error = assert_raises(IOStreams::Errors::CommunicationsFailure) { path.read(range: 2..) }
+            assert_includes error.message, "The server sent the bytes to 4, rather than to 19, of the bytes 2.. of a " \
+                                           "file of 20 bytes that were requested"
+          end
+
+          it "reads a range that ends where the server's range and the file end" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "01234", headers: {"Content-Range" => "bytes 0-4/5"})
+            end
+            path = IOStreams.path("#{@server.base_url}/file.bin")
+
+            assert_equal "234", path.read(range: 2..9)
+            assert_equal "1234", path.read(range: 1..)
+          end
+
+          it "reads every byte that the server sends of a range, when it does not say the size of the file" do
+            start_server do |_path|
+              TestHTTPServer.response(206, body: "01234", headers: {"Content-Range" => "bytes 0-4/*"})
+            end
+            path = IOStreams.path("#{@server.base_url}/file.bin")
+
+            assert_equal "234", path.read(range: 2..)
+            assert_equal "234", path.read(range: 2..9)
           end
         end
 

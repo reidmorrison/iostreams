@@ -85,6 +85,61 @@ Like the IO of every stream, such as of a `.gz` file, it has the methods of an I
 and `#each_line`, so a library that reads an IO, such as `CSV.new(io)`, reads it, but not `#rewind`, `#pos`, `#size`
 or `#path`. Where the code needs a `File`, copy the file to a local file first, see [Copying and moving](copy_files).
 
+### Reading a range of bytes
+
+`range:` reads only some of the bytes of a file, such as the index at the end of a large file, or one part of a file
+that several workers each read a part of, without reading the bytes before them. The range is a Ruby Range of the
+offsets of the bytes, counted from 0, which includes its end, such as `0..1023`, or leaves it out, such as `0...1024`,
+or has no end, such as `1_000_000..` for every byte from offset 1,000,000. `#read` returns the bytes of the range, and
+`#reader` yields a stream that reads them a block at a time, for a range too large to hold in memory:
+
+~~~ruby
+path = IOStreams.path("s3://my-bucket/archive.bin")
+
+header = path.read(range: 0..1023)
+
+path.reader(range: 1_000_000..) do |io|
+  while (data = io.read(65_536))
+    process(data)
+  end
+end
+~~~
+
+The bytes are binary, as in the `:stream` mode of `#reader`. A range that runs past the end of the file returns the
+bytes within the file, and one that starts at or after its end, or that holds no bytes, such as `5...5`, returns `""`.
+A file that does not exist raises `IOStreams::Errors::NotFound`, as reading the whole file does.
+
+Each kind of path reads only the bytes of the range, where its store can:
+
+| Path | How a range is read |
+|------|---------------------|
+| Local file | Seeks to the start of the range |
+| AWS S3 and Google Cloud Storage | Requests the range, 8MB at a time, as the block reads it. Every request is of the same object as the first: in a versioned bucket of the same version, and otherwise only while the object has the same ETag, as when reading a whole object, see [Reading an object](path#s3-reading) |
+| SFTP | Reads the range with the `net-sftp` gem, 64KB at a time, without the `sftp` program or a temp file, so it supports only the [ssh options](path#ssh-options) of the operations that use `net-sftp` |
+| HTTP(S) | Asks the server for the range with a `Range` header. A server that sends the whole file instead is read and discarded up to the range, and one that sends less of the range than it says the file holds, as a server may that limits each response, raises `IOStreams::Errors::CommunicationsFailure`, rather than returning fewer bytes. A range sent with a `Content-Encoding`, such as `gzip`, as S3 sends an object stored with one, is a range of the encoded bytes, so it raises `IOStreams::Errors::CommunicationsFailure` for a file that reading whole decodes, such as `data.csv`, except for a range that starts at or after the end of the encoded bytes, which returns `""`, see [Reading a url](path#http-reading); with `#raw`, or with an `Accept-Encoding` supplied with `headers:`, it is read as it is sent, as the whole file is. The `maximum_file_size:` of the path still applies |
+| An IO supplied to `IOStreams.stream` | Counts the range from where the IO is, as `#read` would read it. An IO that can seek, such as a `File` or a `StringIO`, seeks to the range, and any other, such as a pipe, is read and discarded up to it. The IO is left after the last byte read, and is not closed |
+| A scheme registered with `IOStreams.register_scheme` | Reads the file from the start, as it reads the whole file, discarding the bytes before the range |
+
+A range is of the bytes that your code reads, after the streams that the file name implies, but no stream can yet
+read a range of its data without reading every byte before it, so a range of a compressed or encrypted file, such as
+`data.csv.gz`, `data.zip`, `data.csv.pgp`, `data.csv.enc` or `data.csv.encrypted`, raises `ArgumentError` before the
+file is opened. To read a range of such a file as it is stored, use [`#raw`](#data-as-it-is-stored):
+
+~~~ruby
+IOStreams.path("data.csv.gz").raw.read(range: 0..1023)
+~~~
+
+A file without streams, such as `data.csv` or `data.parquet`, is read as it is stored. `range:` also raises
+`ArgumentError` before anything is opened:
+
+* in any mode other than `:stream`, such as `reader(:line, range: 0..99)`, since a range can start or end within a
+  line, a row or a character, and so with an encoding set with [`#encoding`](#character-encoding);
+* for a range without a start, such as `..999`, a negative offset, an offset that is not an Integer, or a range that
+  ends before it starts, such as `10..5`;
+* with a length or buffer as well, such as `read(10, range: 0..99)`;
+* with a `Range` in the `headers:` of an HTTP path, or the `range:` or `part_number:` option of an S3 path, which
+  already choose the bytes to read.
+
 ### Blank rows
 
 A blank row holds no data. It is the same in every format that can hold one, so that a file holds the same rows
