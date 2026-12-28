@@ -238,8 +238,8 @@ end
   `zstd -d` does.
 * A file that was cut short, such as by an interrupted download, raises
   `RuntimeError: zstd decompress error: Truncated source`, as `zstd -d` does. IOStreams follows the frames of the data
-  itself to find it, since `zstd-ruby` does not report it, and zstd-jni does not report a frame cut off before its
-  checksum.
+  itself to find it, since `zstd-ruby` before version 2.0.11 does not report it, and zstd-jni does not report a frame
+  cut off before its checksum.
 
 ## Encryption
 

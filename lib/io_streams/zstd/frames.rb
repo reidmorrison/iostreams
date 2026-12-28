@@ -3,8 +3,8 @@
 module IOStreams
   module Zstd
     # Follows the frames of zstd data as it is read, without decompressing it, so that a decoder can tell whether the
-    # data ended within a frame, which `zstd-ruby` does not report, nor zstd-jni for a frame cut off before its checksum,
-    # see the Zstandard format, RFC 8878.
+    # data ended within a frame, which `zstd-ruby` before version 2.0.11 does not report, nor zstd-jni for a frame cut off
+    # before its checksum, see the Zstandard format, RFC 8878.
     #
     # Reads only the header of each frame and the 3 byte header of each of its blocks, and skips the content of each
     # block, so that it costs a few operations for each block of upto 128KB. It stops following data that is not zstd,
