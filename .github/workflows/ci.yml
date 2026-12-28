@@ -1,12 +1,27 @@
 name: build
 
+# A branch is tested by its pull request, so a push runs only on the branches that pull requests merge into. Do not
+# filter pull_request by branch: that is the branch it merges into, which in a stack is the branch of the pull request
+# below it. Run it by hand for a branch that has no pull request, or whose pull request has a merge conflict, since
+# GitHub does not run a pull request until its conflict is resolved.
 on:
-  - push
-  - pull_request
+  push:
+    branches: [main, v2]
+  pull_request:
+    # The default types, and closed, whose run skips every job, so that it only cancels the runs in progress, below.
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+
+# A new commit on a pull request, or closing or merging it, cancels its earlier runs. Any other run is in a group of its
+# own, so that every push to main and v2 is tested.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   lint:
     name: RuboCop
+    if: ${{ github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -37,6 +52,7 @@ jobs:
 
   test:
     name: "Test: Ruby ${{ matrix.ruby }}${{ matrix.activerecord && format(', Active Record {0}', matrix.activerecord) || '' }}${{ matrix.symmetric_encryption && format(', symmetric-encryption {0}', matrix.symmetric_encryption) || '' }}"
+    if: ${{ github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     # Tests take about 7 minutes; without a limit a hang runs for six hours.
     timeout-minutes: 30
@@ -222,6 +238,7 @@ jobs:
   # A job of its own, so that a change to the suite on v2 marks the pin out of date without failing the tests above.
   upgrade-suite:
     name: v2.2 Upgrade Suite is current
+    if: ${{ github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
