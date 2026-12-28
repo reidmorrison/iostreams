@@ -38,7 +38,8 @@ module IOStreams
           @input        = String.new(encoding: Encoding::BINARY)
           @end_of_input = false
           @read         = false
-          # Follows the frames of the input, since `zstd-ruby` does not report a frame that it ends within.
+          # Follows the frames of the input, since `zstd-ruby` before version 2.0.11, which added
+          # `Zstd::StreamingDecompress#frame_complete?`, does not report a frame that it ends within.
           @frames       = Frames.new
         end
 
@@ -94,7 +95,7 @@ module IOStreams
         end
       end
 
-      # Writes zstd frames without a checksum of their content, since `zstd-ruby`, upto version 2.0.10 at least, has no
+      # Writes zstd frames without a checksum of their content, since `zstd-ruby`, upto version 2.1.0 at least, has no
       # option to write one. Reading checks the checksum of a frame that has one, such as a frame that the zstd command
       # or zstd-jni on JRuby wrote.
       class Encoder
