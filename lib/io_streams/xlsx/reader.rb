@@ -70,9 +70,9 @@ module IOStreams
       end
 
       # Raises unless each part of the spreadsheet has the size and the CRC32 that the spreadsheet records for it, see
-      # `IOStreams::Zip::Reader.check_entry`, since rubyzip, which reads it, does not check a part smaller than the
-      # spreadsheet records, checks a larger one only from 3.9, and the CRC32 only from 3.10, so that a damaged part read
-      # wrong values without an error. Reads each part once more, before its rows are read.
+      # `IOStreams::Zip::Reader.check_entry`, since rubyzip, which reads it, does not check all of it, and which of it
+      # depends on its version, so that a damaged part read wrong values without an error. Reads each part once
+      # more, before its rows are read.
       def self.verify(file_name, name)
         Zip::Reader.open_zip(file_name, name).each do |entry|
           next unless entry.file?
