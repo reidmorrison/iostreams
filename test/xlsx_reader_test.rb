@@ -66,9 +66,15 @@ class XlsxReaderTest < Minitest::Test
         bytes.setbyte(middle, bytes.getbyte(middle) ^ 0x10)
 
         error = assert_raises(IOStreams::Errors::Corrupt) { damaged(bytes).read }
-        assert_instance_of IOStreams::Errors::StreamFailure, error
         assert_equal "archive/damaged.xlsx", error.display_name
-        assert_match(%r{\AThe file "[^"]+" within the zip file archive/damaged.xlsx is corrupt: invalid entry CRC}, error.message)
+        if Gem::Version.new(Zip::VERSION) >= Gem::Version.new("3.10")
+          # rubyzip, which reads the parts on every platform, raises its own error from 3.10, which is kept, tagged.
+          assert_instance_of Zip::EntryCRCError, error
+          assert_match(%r{\Aarchive/damaged.xlsx: Entry '[^']+' has a CRC-32}, error.message)
+        else
+          assert_instance_of IOStreams::Errors::StreamFailure, error
+          assert_match(%r{\AThe file "[^"]+" within the zip file archive/damaged.xlsx is corrupt: invalid entry CRC}, error.message)
+        end
       end
 
       it "raises Corrupt for a part that is larger than the spreadsheet records for it" do

@@ -16,8 +16,9 @@ module IOStreams
       end
 
       # Returns [Module] `IOStreams::Errors::Corrupt` for an exception that rubyzip raises for a file that is not a zip
-      # file, `Zip::Error`, or, from rubyzip 3.9, for a part larger than the spreadsheet records, `Zip::EntrySizeError`,
-      # see `IOStreams::Reader.failure_kind`. IOStreams raises its own, tagged the same way, for a zip file that is not a
+      # file, `Zip::Error`, for a part larger than the spreadsheet records, `Zip::EntrySizeError`, from rubyzip 3.9, or
+      # for one whose CRC32 is not the one that it records, `Zip::EntryCRCError`, from 3.10, see
+      # `IOStreams::Reader.failure_kind`. IOStreams raises its own, tagged the same way, for a zip file that is not a
       # spreadsheet, see `IOStreams::Xlsx::Package`, and for XML that is not well formed, see
       # `IOStreams::Xlsx::XmlScanner`.
       def self.failure_kind(exception)
@@ -69,9 +70,9 @@ module IOStreams
       end
 
       # Raises unless each part of the spreadsheet has the size and the CRC32 that the spreadsheet records for it, see
-      # `IOStreams::Zip::Reader.check_entry`, since rubyzip, which reads it, checks neither the CRC32 nor a part smaller
-      # than the spreadsheet records, and a larger one only from 3.9, so that a damaged part read wrong values without an
-      # error. Reads each part once more, before its rows are read.
+      # `IOStreams::Zip::Reader.check_entry`, since rubyzip, which reads it, does not check a part smaller than the
+      # spreadsheet records, checks a larger one only from 3.9, and the CRC32 only from 3.10, so that a damaged part read
+      # wrong values without an error. Reads each part once more, before its rows are read.
       def self.verify(file_name, name)
         Zip::Reader.open_zip(file_name, name).each do |entry|
           next unless entry.file?
