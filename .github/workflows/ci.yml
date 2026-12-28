@@ -18,6 +18,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# No job writes to the repository, so that the gems that a job installs and runs cannot either.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: "Test: Ruby ${{ matrix.ruby }}"
