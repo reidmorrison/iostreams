@@ -2,7 +2,8 @@ name: build
 
 # A branch is tested by its pull request, so a push runs only on the branches that pull requests merge into. Do not
 # filter pull_request by branch: that is the branch it merges into, which in a stack is the branch of the pull request
-# below it. Run it by hand for a branch that has no pull request.
+# below it. Run it by hand for a branch that has no pull request, or whose pull request has a merge conflict, since
+# GitHub does not run a pull request until its conflict is resolved.
 on:
   push:
     branches: [main, v2]
