@@ -298,6 +298,12 @@ class ZipReaderTest < Minitest::Test
           !defined?(JRuby) && Gem::Version.new(Zip::VERSION) >= Gem::Version.new("3.9")
         end
 
+        # Returns [true|false] whether rubyzip, which reads zip files on MRI, raises its own error for a file whose CRC32
+        # is not the one that the zip file records, as it does from 3.10, before IOStreams checks it.
+        def rubyzip_checks_crc?
+          !defined?(JRuby) && Gem::Version.new(Zip::VERSION) >= Gem::Version.new("3.10")
+        end
+
         # Returns [IOStreams::Errors::StreamFailure] that the block raises, once it checks that it is tagged with the
         # supplied kind of failure, and names the zip file as its display name.
         def assert_stream_failure(kind, zip_file_name, &)
@@ -318,12 +324,26 @@ class ZipReaderTest < Minitest::Test
           error
         end
 
+        # Checks that the block raises for a file whose CRC32 is not the one that the zip file of the supplied name
+        # records, tagged as Corrupt, naming the zip file and the file: the error of rubyzip from 3.10, which is kept,
+        # and otherwise that of IOStreams.
+        def assert_crc_error(zip_file_name, &)
+          if rubyzip_checks_crc?
+            error = assert_raises(IOStreams::Errors::Corrupt, &)
+            assert_instance_of Zip::EntryCRCError, error
+            assert_equal zip_file_name, error.display_name
+            assert_match(/\A#{Regexp.escape(zip_file_name)}: .*'data\.csv'.*CRC/, error.message)
+          else
+            error = assert_stream_failure(IOStreams::Errors::Corrupt, zip_file_name, &)
+            assert_match(/\AThe file "data.csv" within the zip file #{Regexp.escape(zip_file_name)} is corrupt: invalid entry CRC \(expected 0x\h+ but got 0x\h+\)\z/,
+                         error.message)
+          end
+        end
+
         it "raises Corrupt naming the file and the zip file when the data of the file is corrupt" do
           zip_file_name = corrupt_zip(Zip::Entry::STORED)
 
-          error = assert_stream_failure(IOStreams::Errors::Corrupt, zip_file_name) { IOStreams.path(zip_file_name).read }
-          assert_match(/\AThe file "data.csv" within the zip file #{Regexp.escape(zip_file_name)} is corrupt: invalid entry CRC \(expected 0x\h+ but got 0x\h+\)\z/,
-                       error.message)
+          assert_crc_error(zip_file_name) { IOStreams.path(zip_file_name).read }
         end
 
         it "raises Corrupt when the compressed data of the file is corrupt" do
@@ -482,8 +502,7 @@ class ZipReaderTest < Minitest::Test
         it "names the zip file of a corrupt file that is read from a stream" do
           stream = IOStreams.stream(StringIO.new(File.binread(corrupt_zip(Zip::Entry::STORED)))).file_name("archive/corrupt.zip")
 
-          error = assert_stream_failure(IOStreams::Errors::Corrupt, "archive/corrupt.zip") { stream.read }
-          assert_match(%r{\AThe file "data.csv" within the zip file archive/corrupt.zip is corrupt: }, error.message)
+          assert_crc_error("archive/corrupt.zip") { stream.read }
         end
 
         it "names the zip file that is read when it is not a zip file" do
